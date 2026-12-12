@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -14,7 +14,8 @@ const buildScript = join(scriptDir, 'cloudflare-workers-git-build.mjs');
 
 const env = process.env;
 const workerName = env.NAME || 'cloud-mail';
-const wranglerVersion = env.CLOUD_MAIL_WRANGLER_VERSION || '4.92.0';
+const wranglerVersion = optionalString(env.CLOUD_MAIL_WRANGLER_VERSION);
+const localWrangler = join(repoRoot, 'mail-worker', 'node_modules', 'wrangler', 'bin', 'wrangler.js');
 
 function optionalString(value) {
   return typeof value === 'string' && value.trim() ? value.trim() : undefined;
@@ -121,14 +122,20 @@ if (!isTrue(env.CLOUD_MAIL_SKIP_BUILD)) {
   }
 }
 
-const deployArgs = [`wrangler@${wranglerVersion}`, 'deploy', '--config', generatedConfig];
+const deployArgs = ['deploy', '--config', generatedConfig];
 
 if (isTrue(env.CLOUD_MAIL_DEPLOY_DRY_RUN)) {
   deployArgs.push('--dry-run');
 }
 
-const command = process.platform === 'win32' ? 'cmd.exe' : 'npx';
-const commandArgs = process.platform === 'win32' ? ['/d', '/s', '/c', 'npx', ...deployArgs] : deployArgs;
+// A normal build has already installed Wrangler from the frozen Worker lockfile.
+let command = process.execPath;
+let commandArgs = [localWrangler, ...deployArgs];
+if (wranglerVersion || !existsSync(localWrangler)) {
+  const args = ['--yes', `wrangler@${wranglerVersion || '4.92.0'}`, ...deployArgs];
+  command = process.platform === 'win32' ? 'cmd.exe' : 'npx';
+  commandArgs = process.platform === 'win32' ? ['/d', '/s', '/c', 'npx', ...args] : args;
+}
 const result = spawnSync(command, commandArgs, {
   cwd: repoRoot,
   encoding: 'utf8',
@@ -143,8 +150,8 @@ if (result.stderr) {
 }
 
 if (result.error) {
-  console.error(`[cloud-mail-deploy] Failed to run npx: ${result.error.message}`);
+  console.error(`[cloud-mail-deploy] Failed to run Wrangler: ${result.error.message}`);
   process.exit(1);
 }
 
-process.exit(result.status || 0);
+process.exit(result.status ?? 1);

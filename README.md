@@ -183,7 +183,10 @@ node ../scripts/cloudflare-workers-git-deploy.mjs
 - `D1_DATABASE_NAME`（默认 `mail`）、`D1_DATABASE_ID`、`KV_NAMESPACE_ID`
 - `R2_BUCKET_NAME`、`CUSTOM_DOMAIN`、`NAME`（默认 `cloud-mail`）均可选
 - `CF_EMAIL` 填 `true` 时启用 Cloudflare Email 发信绑定
-- `CLOUD_MAIL_WRANGLER_VERSION` 可选，默认 `4.92.0`
+- `CLOUD_MAIL_WRANGLER_VERSION` 可选。默认复用 `mail-worker/pnpm-lock.yaml` 锁定并安装的 Wrangler，显式指定版本时通过 npx 获取。
+- `CLOUD_MAIL_TEST_WORKERS` 可选。Git 部署默认最多并行运行 3 个 Worker 测试文件，资源紧张时可设为 `2` 或 `1`（串行）。
+
+建议在 Cloudflare 的 Settings > Build > Build cache 中[开启构建缓存](https://developers.cloudflare.com/workers/ci-cd/builds/build-caching/)。安装依赖时优先使用本地缓存，缓存未命中时仍会按锁文件下载。
 
 > Git 集成脚本只负责构建和部署，无法在 Worker 上线前初始化远程 D1。首次部署打开站点会进入 `/setup`，页面会检查绑定和变量，并依次给出 `POST /api/init`（初始化数据库）和 `POST /api/init/admin`（创建管理员）的命令。初始化密钥和管理员密码只由你在可信终端填写，页面不会读取或保存。
 
@@ -311,7 +314,7 @@ npx pnpm@10.11.1 --prefix mail-worker audit
 npx pnpm@10.11.1 --prefix mail-vue audit
 ```
 
-`.github/workflows/ci.yml` 会在 `main` 推送和 Pull Request 上执行同一门禁，兼容的手动部署工作流也会在 Wrangler 部署前执行它。**Cloudflare Git 部署不重跑单元测试**：部署路径带 `--deploy` 只执行部署配置自检和 release build，同一 commit 的单元测试由上面这条 CI 承担，避免在两处各跑一遍。Windows 上如 workerd 因 Unicode 路径不稳定，可把内容一致的 Worker 测试镜像放在纯 ASCII 路径，并通过 `CLOUD_MAIL_WORKER_TEST_DIR` 指向该目录；CI 默认直接使用仓库内的 `mail-worker`。
+`.github/workflows/ci.yml` 会在 `main` 推送和 Pull Request 上执行同一门禁，兼容的手动部署工作流也会在 Wrangler 部署前执行它。Cloudflare Git 部署使用 `--deploy`，先检查部署配置，再并行执行 Worker 和前端全量测试。两组都通过后才执行 release build，构建成功才发布。Windows 上如 workerd 因 Unicode 路径不稳定，可把内容一致的 Worker 测试镜像放在纯 ASCII 路径，并通过 `CLOUD_MAIL_WORKER_TEST_DIR` 指向该目录；CI 默认直接使用仓库内的 `mail-worker`。
 
 当前依赖审计为 Worker `0` 项、前端仅保留 1 项 Moderate：[`GHSA-fgmj-fm8m-jvvx`](https://github.com/advisories/GHSA-fgmj-fm8m-jvvx)。该公告仅影响使用内置 tooltip 且未自定义 formatter 的 ECharts `lines` 系列；本项目分析页只使用 `line`、`bar` 和 `pie` 系列，并对唯一来自邮件的发件人 tooltip 名称显式做 HTML 转义，因此当前调用路径不触发该漏洞。上游修复仍要求 ECharts `6.1.0`，属于未授权的主版本升级；后续升级 ECharts 6 时需单独完成图表兼容回归。
 

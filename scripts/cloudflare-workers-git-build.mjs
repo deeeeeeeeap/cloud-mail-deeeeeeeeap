@@ -60,6 +60,7 @@ ensurePath(join(workerDir, 'package.json'), 'mail-worker/package.json');
 ensurePath(join(vueDir, 'package.json'), 'mail-vue/package.json');
 ensurePath(verifyScript, 'scripts/verify.mjs');
 
-run([`pnpm@${pnpmVersion}`, '--prefix', workerDir, 'install', '--frozen-lockfile']);
-run([`pnpm@${pnpmVersion}`, '--prefix', vueDir, 'install', '--frozen-lockfile']);
+for (const dir of [workerDir, vueDir]) {
+  run(['--yes', '--prefer-offline', `pnpm@${pnpmVersion}`, '--prefix', dir, 'install', '--frozen-lockfile', '--prefer-offline']);
+}
 verifyRelease(process.argv.includes('--deploy') ? ['--deploy'] : []);

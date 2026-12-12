@@ -26,6 +26,7 @@ test('the shared release command gates Worker tests, frontend tests, and the rel
 test('deploying cannot bypass worker or frontend tests', () => {
   const result = spawnSync(process.execPath, ['scripts/verify.mjs', '--deploy', '--dry-run'], {
     cwd: repoRoot,
+    env: { ...process.env, CLOUD_MAIL_TEST_WORKERS: '' },
     encoding: 'utf8'
   })
 
@@ -37,6 +38,20 @@ test('deploying cannot bypass worker or frontend tests', () => {
     'frontend-tests',
     'frontend-release-build'
   ])
+  assert.deepEqual(steps.map(step => step.stage), [0, 1, 1, 2])
+  assert.ok(steps[1].args.includes('--maxWorkers=3'))
+})
+
+test('a constrained deployment can serialize tests without omitting a check', () => {
+  const result = spawnSync(process.execPath, ['scripts/verify.mjs', '--deploy', '--dry-run'], {
+    cwd: repoRoot,
+    env: { ...process.env, CLOUD_MAIL_TEST_WORKERS: '1' },
+    encoding: 'utf8'
+  })
+  assert.equal(result.status, 0, result.stderr)
+  const steps = JSON.parse(result.stdout)
+  assert.deepEqual(steps.map(step => step.stage), [0, 1, 2, 3])
+  assert.ok(steps[1].args.includes('--maxWorkers=1'))
 })
 
 test('pull requests and main pushes run the full release gate, not the deploy subset', () => {
@@ -45,7 +60,6 @@ test('pull requests and main pushes run the full release gate, not the deploy su
   assert.match(workflow, /pull_request:/)
   assert.match(workflow, /push:/)
   assert.match(workflow, /node scripts\/cloudflare-workers-git-build\.mjs/)
-  // 部署路径把单元测试交给了这条工作流，所以它绝不能也退化成 --deploy 子集
   assert.doesNotMatch(workflow, /cloudflare-workers-git-build\.mjs --deploy/)
 })
 

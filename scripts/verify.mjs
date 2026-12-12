@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { spawnSync } from 'node:child_process'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { existsSync, readdirSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -9,6 +10,11 @@ const repoRoot = resolve(scriptDir, '..')
 const vueDir = join(repoRoot, 'mail-vue')
 const workerDir = resolve(process.env.CLOUD_MAIL_WORKER_TEST_DIR || join(repoRoot, 'mail-worker'))
 const executableSuffix = process.platform === 'win32' ? '.cmd' : ''
+const deploy = process.argv.includes('--deploy')
+const workers = deploy ? Number(process.env.CLOUD_MAIL_TEST_WORKERS || 3) : 1
+if (![1, 2, 3].includes(workers)) {
+  throw new Error('CLOUD_MAIL_TEST_WORKERS must be 1, 2 or 3')
+}
 
 function localExecutable(projectDir, name) {
   return join(projectDir, 'node_modules', '.bin', `${name}${executableSuffix}`)
@@ -30,13 +36,13 @@ const steps = [
     id: 'worker-tests',
     cwd: workerDir,
     command: localExecutable(workerDir, 'vitest'),
-    args: ['run', '--no-file-parallelism', '--maxWorkers=1']
+    args: ['run', `--maxWorkers=${workers}`]
   },
   {
     id: 'frontend-tests',
     cwd: vueDir,
     command: process.execPath,
-    args: ['--test', ...frontendTests]
+    args: ['--test', ...(deploy ? ['--test-concurrency=2'] : []), ...frontendTests]
   },
   {
     id: 'frontend-release-build',
@@ -46,27 +52,29 @@ const steps = [
   }
 ]
 
-// Deploy and CI verify the same source commit. --deploy is a compatible alias, not a test bypass.
-const selectedSteps = steps
+const [configTests, workerTests, vueTests, build] = steps
+// The Worker reads dist via its assets binding. Only start Vite after both suites finish.
+const stages = workers > 1
+  ? [[configTests], [workerTests, vueTests], [build]]
+  : steps.map(step => [step])
 
 if (process.argv.includes('--dry-run')) {
-  process.stdout.write(`${JSON.stringify(selectedSteps.map(step => ({
+  process.stdout.write(`${JSON.stringify(stages.flatMap((stage, index) => stage.map(step => ({
+    stage: index,
     id: step.id,
     cwd: relative(repoRoot, step.cwd),
     command: relative(repoRoot, step.command),
     args: step.args
-  })), null, 2)}\n`)
+  }))), null, 2)}\n`)
   process.exit(0)
 }
 
-// Every execution, including --deploy, runs all release gates.
-
-for (const step of selectedSteps) {
+async function run(step) {
   if (!existsSync(step.command)) {
-    console.error(`[verify] Missing executable for ${step.id}: ${step.command}`)
-    process.exit(1)
+    throw new Error(`Missing executable for ${step.id}: ${step.command}`)
   }
 
+  const start = performance.now()
   console.log(`[verify] ${step.id}`)
   const command = process.platform === 'win32' && step.command.endsWith('.cmd')
     ? 'cmd.exe'
@@ -74,16 +82,25 @@ for (const step of selectedSteps) {
   const args = command === 'cmd.exe'
     ? ['/d', '/s', '/c', step.command, ...step.args]
     : step.args
-  const result = spawnSync(command, args, {
+  const child = spawn(command, args, {
     cwd: step.cwd,
-    stdio: 'inherit'
+    stdio: 'inherit',
+    windowsHide: true
   })
 
-  if (result.error) {
-    console.error(`[verify] ${step.id} failed to start: ${result.error.message}`)
-    process.exit(1)
+  const [status, signal] = await once(child, 'close')
+  const elapsed = ((performance.now() - start) / 1000).toFixed(1)
+  if (status !== 0) {
+    throw new Error(`${step.id} failed after ${elapsed}s (${signal || status})`)
   }
-  if (result.status !== 0) {
-    process.exit(result.status || 1)
+  console.log(`[verify] ${step.id} passed in ${elapsed}s`)
+}
+
+for (const stage of stages) {
+  const results = await Promise.allSettled(stage.map(run))
+  const failures = results.filter(result => result.status === 'rejected')
+  if (failures.length) {
+    for (const failure of failures) console.error('[verify]', failure.reason.message)
+    process.exit(1)
   }
 }
