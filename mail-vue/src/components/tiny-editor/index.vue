@@ -30,6 +30,7 @@ defineExpose({
   getContentSnapshot,
   flushContentSync,
   cancelContentSync,
+  hasPendingContent: contentSyncPending,
   ensureReady: initTinyMCE
 })
 
@@ -79,14 +80,14 @@ onBeforeUnmount(() => {
 watch(() => props.defValue, (newValue) => {
   contentSync.cancel();
   preservedContent = null;
-  if (editor.value && editor.value.getContent() !== newValue) {
-    editor.value.setContent(newValue);
+  if (isInitialized.value && editor.value.getContent() !== newValue) {
+    editor.value.resetContent(newValue);
   }
 });
 
 watch(() => [uiStore.dark, settingStore.lang], () => {
   flushContentSync();
-  preservedContent = editor.value?.getContent() ?? preservedContent;
+  if (isInitialized.value) preservedContent = editor.value.getContent();
   destroyEditor();
   initTask.restart();
 });
@@ -102,9 +103,10 @@ const language = computed(() => TINYMCE_LANGS[locale.value] || 'en')
 
 function clearEditor() {
   contentSync.cancel();
+  pendingFocus = false;
   preservedContent = null;
-  if (editor.value) {
-    editor.value.setContent('');
+  if (isInitialized.value) {
+    editor.value.resetContent('');
   }
 }
 
@@ -166,7 +168,8 @@ function initEditor() {
     setup: (ed) => {
       editor.value = ed;
       ed.on('init', () => {
-        ed.setContent(preservedContent ?? props.defValue);
+        if (editor.value !== ed) return;
+        ed.resetContent(preservedContent ?? props.defValue);
         preservedContent = null;
         isInitialized.value = true;
         if (pendingFocus) {
@@ -227,15 +230,19 @@ function focus() {
 }
 
 function getContent() {
-  return editor.value?.getContent() || ''
+  return isInitialized.value ? editor.value.getContent() : ''
 }
 
 function getContentSnapshot() {
-  if (!editor.value) return null
+  if (!isInitialized.value) return null
   return {
     content: editor.value.getContent() || '',
     text: editor.value.getContent({format: 'text'}) || ''
   }
+}
+
+function contentSyncPending() {
+  return contentSync.hasPending()
 }
 
 function flushContentSync(options) {

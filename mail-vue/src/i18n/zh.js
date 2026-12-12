@@ -1,5 +1,15 @@
 const zh = {
     ux: {
+        "noMatchingMail": "没有符合条件的邮件",
+        "clearFilters": "清空筛选",
+        "selectionCount": "已选 {count} 封",
+        "inboxSearch": "搜索主题、发件人或邮箱",
+        "sentSearch": "搜索主题或收件人",
+        "unreadOnly": "仅看未读",
+        "hasAttachment": "有附件",
+        "attachmentReadFailed": "无法读取附件 {name}，请重新选择。",
+        "draftCleanupFailed": "邮件已发送，但本机草稿未清理，请检查草稿箱。",
+        "messageLoadFailed": "邮件加载失败",
         "searchAction": "搜索",
         "codeSearch": "搜索服务、主题或收件邮箱",
         "codeWindow": "接收时间",

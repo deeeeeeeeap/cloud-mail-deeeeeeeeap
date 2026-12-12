@@ -26,15 +26,14 @@
 import emailScroll from "@/components/email-scroll/index.vue"
 import {emailDelete} from "@/request/email.js";
 import {starAdd, starCancel} from "@/request/star.js";
-import {defineOptions, ref, watch, toRaw} from "vue";
+import {defineOptions, ref, watch} from "vue";
 import {useUiStore} from "@/store/ui.js";
 import {userDraftStore} from "@/store/draft.js";
 import {waitForDraftDatabase} from "@/db/db.js"
 import {
   deleteDrafts,
   getDraftForEditing,
-  listDraftPage,
-  saveDraft
+  listDraftPage
 } from "@/db/draft-repository.js";
 import {getSessionGeneration} from '@/session/auth-session.js'
 import {loadDraftForSession} from './draft-session.js'
@@ -46,20 +45,6 @@ defineOptions({
 const draftStore = userDraftStore();
 const uiStore = useUiStore();
 const scroll = ref({})
-
-watch(() => draftStore.setDraft, async () => {
-  const draft = toRaw(draftStore.setDraft)
-  const database = await waitForDraftDatabase()
-  if (!database) return
-  await saveDraft(database, {
-    ...draft,
-    receiveEmail: [...(draft.receiveEmail || [])],
-    attachments: (draft.attachments || []).map(item => ({...toRaw(item)}))
-  })
-  draftStore.refreshList++
-}, {
-  deep: true
-})
 
 watch(() => draftStore.refreshList, async () => {
   scroll.value.refreshList?.()

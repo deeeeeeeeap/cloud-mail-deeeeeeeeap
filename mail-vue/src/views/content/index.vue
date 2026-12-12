@@ -4,11 +4,11 @@
       <button type="button" class="icon-button" :aria-label="$t('back')" :title="$t('back')" @click="handleBack">
         <Icon aria-hidden="true" icon="material-symbols-light:arrow-back-ios-new" width="20" height="20"/>
       </button>
-      <button v-perm="'email:delete'" type="button" class="icon-button" :aria-label="$t('delete')" :title="$t('delete')" @click="handleDelete">
+      <button v-perm="emailStore.contentData.delType === 'physics' ? 'all-email:delete' : 'email:delete'" type="button" class="icon-button" :disabled="deleting || !detailReady" :aria-label="$t('delete')" :title="$t('delete')" @click="handleDelete">
         <Icon aria-hidden="true" icon="uiw:delete" width="16" height="16"/>
       </button>
       <span class="star" v-if="emailStore.contentData.showStar">
-        <button type="button" class="icon-button" :aria-label="$t('star')" :title="$t('star')" @click="changeStar">
+        <button type="button" class="icon-button" :disabled="!detailReady" :aria-pressed="!!email.isStar" :aria-label="$t('star')" :title="$t('star')" @click="changeStar">
           <Icon aria-hidden="true" v-if="email.isStar" icon="fluent-color:star-16" width="20" height="20"/>
           <Icon aria-hidden="true" v-else icon="solar:star-line-duotone" width="18" height="18"/>
         </button>
@@ -20,14 +20,16 @@
         <Icon aria-hidden="true" icon="iconoir:arrow-up-right" width="20" height="20"/>
       </button>
     </div>
-    <div></div>
-    <el-scrollbar class="scrollbar">
+    <el-empty v-if="detailFailed" :description="$t('ux.messageLoadFailed')">
+      <el-button type="primary" @click="loadDetail">{{ $t('retry') }}</el-button>
+    </el-empty>
+    <el-scrollbar v-else class="scrollbar" :aria-busy="!detailReady">
       <div class="container">
         <div class="email-title">
-          {{ email.subject }}
+          {{ email.subject || (detailReady ? $t('noSubject') : '') }}
         </div>
         <div class="content">
-          <div class="email-info">
+          <div class="email-info" v-if="email.sendEmail || detailReady">
             <div>
               <div class="send"><span class="send-source">{{$t('from')}}</span>
                 <div class="send-name">
@@ -37,14 +39,15 @@
               </div>
               <div class="receive"><span class="source">{{$t('recipient')}}</span><span class="receive-email">{{  formateReceive(email.recipient) }}</span></div>
               <div class="date">
-                <div>{{ formatDetailDate(email.createTime) }}</div>
+                <div v-if="email.createTime">{{ formatDetailDate(email.createTime) }}</div>
               </div>
             </div>
             <el-alert v-if="email.status === 3" :closable="false" :title="toMessage(email.message)" class="email-msg" type="error" show-icon />
             <el-alert v-if="email.status === 4" :closable="false" :title="$t('complained')" class="email-msg" type="warning" show-icon />
             <el-alert v-if="email.status === 5" :closable="false" :title="$t('delayed')" class="email-msg" type="warning" show-icon />
           </div>
-          <el-scrollbar class="htm-scrollbar" :class="email.attList.length === 0 ? 'bottom-distance' : ''">
+          <el-skeleton v-if="!detailReady" animated :rows="4" />
+          <el-scrollbar v-else class="htm-scrollbar" :class="email.attList.length === 0 ? 'bottom-distance' : ''">
             <ShadowHtml class="shadow-html" :html="email.content" :email-id="email.emailId" :scope="emailStore.contentData.delType === 'physics' ? 'all' : 'user'" v-if="email.content" />
             <pre v-else class="email-text" >{{email.text}}</pre>
           </el-scrollbar>
@@ -81,7 +84,7 @@
         v-if="showPreview"
         :url-list="srcList"
         show-progress
-        @close="showPreview = false"
+        @close="showPreview = false; clearPreviewUrls()"
     />
   </div>
 </template>
@@ -123,6 +126,11 @@ const shouldMarkAsRead = emailStore.contentData.showUnread
     && email.unread === EmailUnreadEnum.UNREAD
 const showPreview = ref(false)
 const srcList = reactive([])
+const detailReady = ref(false)
+const detailFailed = ref(false)
+const deleting = ref(false)
+const generation = getSessionGeneration()
+let active = true
 let detailPromise = null
 let previewObjectUrls = []
 
@@ -132,30 +140,22 @@ watch(() => accountStore.currentAccountId, () => {
 })
 
 onMounted(() => {
-  loadDetail();
-  if (shouldMarkAsRead) {
-    synchronizeEmailReadState({
-      source: sourceEmail,
-      view: email,
-      readValue: EmailUnreadEnum.READ
-    })
-    emailRead([email.emailId]);
-  }
+  if (!email.emailId) router.replace({name: 'email'})
+  else loadDetail()
 })
 
 onUnmounted(() => {
+  active = false
   emailStore.contentData.showUnread = false;
   clearPreviewUrls();
 })
 
 async function openReply() {
-  await loadDetail();
-  uiStore.writerRef.openReply(email)
+  if (await loadDetail() && active) uiStore.writerRef?.openReply(email)
 }
 
 async function openForward() {
-  await loadDetail();
-  uiStore.writerRef.openForward(email)
+  if (await loadDetail() && active) uiStore.writerRef?.openForward(email)
 }
 
 async function loadDetail() {
@@ -166,6 +166,7 @@ async function loadDetail() {
     return detailPromise;
   }
 
+  detailFailed.value = false
   detailPromise = (async () => {
     const physics = emailStore.contentData.delType === 'physics'
     const detail = await loadEmailDetail({
@@ -178,15 +179,22 @@ async function loadDetail() {
           : emailDetail(email.emailId, { signal })
     });
 
-    if (detail) {
-      if (shouldMarkAsRead) {
-        synchronizeEmailReadState({ detail, readValue: EmailUnreadEnum.READ })
-      }
-      Object.assign(email, detail);
+    if (!active || generation !== getSessionGeneration()) return false
+    if (!detail) throw new Error('Detail unavailable')
+    Object.assign(email, detail)
+    detailReady.value = true
+    if (shouldMarkAsRead) {
+      emailRead([email.emailId]).then(() => {
+        if (generation !== getSessionGeneration()) return
+        synchronizeEmailReadState({source: sourceEmail, view: email, detail, readValue: EmailUnreadEnum.READ})
+        emailStore.emailScroll?.localRead([email.emailId])
+      }).catch(() => {}) // Keep unread on failure; Axios shows the error.
     }
-  })().catch(error => {
+    return true
+  })().catch(() => {
+    detailFailed.value = true
     detailPromise = null;
-    throw error;
+    return false
   });
 
   return detailPromise;
@@ -201,6 +209,7 @@ async function showImage(att) {
   if (!isImage(att.filename)) return;
   try {
     const url = await fetchAttachmentObjectUrl(att)
+    if (!active) return clearPreviewUrls()
     srcList.length = 0
     srcList.push(url)
     showPreview.value = true
@@ -323,40 +332,32 @@ function changeStar() {
 }
 
 const handleBack = () => {
-  router.back()
+  if (window.history.state?.back) router.back()
+  else router.replace({name: 'email'})
 }
 
-const handleDelete = () => {
-  ElMessageBox.confirm(t('delEmailConfirm'), {
-    confirmButtonText: t('confirm'),
-    cancelButtonText: t('cancel'),
-    type: 'warning'
-  }).then(() => {
-    if (emailStore.contentData.delType === 'logic') {
-      emailDelete(email.emailId).then(() => {
-        invalidateEmailDetails({ emailIds: [email.emailId] })
-        ElMessage({
-          message: t('delSuccessMsg'),
-          type: 'success',
-          plain: true,
-        })
-        emailStore.deleteIds = [email.emailId]
-      })
-    } else  {
-
-      allEmailDelete(email.emailId).then(() => {
-        invalidateEmailDetails({ emailIds: [email.emailId] })
-        ElMessage({
-          message: t('delSuccessMsg'),
-          type: 'success',
-          plain: true,
-        })
-        emailStore.deleteIds = [email.emailId]
-      })
-    }
-
-    router.back()
-  })
+async function handleDelete() {
+  if (deleting.value) return
+  deleting.value = true
+  try {
+    await ElMessageBox.confirm(t('delEmailConfirm'), {
+      confirmButtonText: t('confirm'),
+      cancelButtonText: t('cancel'),
+      type: 'warning'
+    })
+    if (!active || generation !== getSessionGeneration()) return
+    const remove = emailStore.contentData.delType === 'physics' ? allEmailDelete : emailDelete
+    await remove(email.emailId)
+    if (generation !== getSessionGeneration()) return
+    invalidateEmailDetails({ emailIds: [email.emailId] })
+    emailStore.deleteIds = [email.emailId]
+    ElMessage({message: t('delSuccessMsg'), type: 'success', plain: true})
+    if (active) handleBack()
+  } catch {
+    // A dismissed confirmation or a failed request leaves the message open.
+  } finally {
+    deleting.value = false
+  }
 }
 </script>
 <style scoped lang="scss">
@@ -368,10 +369,11 @@ const handleDelete = () => {
 }
 
 .header-actions {
-  padding: 9px 15px;
+  padding: 8px 14px;
   display: flex;
   align-items: center;
-  gap: 20px;
+  gap: 6px;
+  > :first-child { margin-right: 12px; }
   box-shadow: var(--header-actions-border);
   font-size: 18px;
   .star {
@@ -395,6 +397,7 @@ const handleDelete = () => {
   transition: color var(--transition-fast), background-color var(--transition-fast), transform var(--transition-fast);
 
   &:hover { color: var(--el-color-primary); background: var(--light-fill); }
+  &:disabled { cursor: default; opacity: .5; }
   &:active { transform: translateY(1px); }
 }
 
@@ -422,18 +425,20 @@ const handleDelete = () => {
 
 .container {
   font-size: 14px;
-  padding-left: 20px;
-  padding-right: 20px;
-  padding-top: 10px;
+  max-width: 980px;
+  margin: 0 auto;
+  padding: 28px 36px;
+  overflow-wrap: anywhere;
   @media (max-width: 1023px) {
     padding-left: 15px;
     padding-right: 15px;
   }
 
   .email-title {
-    font-size: 20px;
-    font-weight: bold;
-    margin-bottom: 10px;
+    font-size: 22px;
+    font-weight: 650;
+    margin-bottom: 18px;
+    @media (max-width: 767px) { font-size: 19px; }
   }
 
   .htm-scrollbar {
@@ -449,10 +454,10 @@ const handleDelete = () => {
       border: 1px solid var(--light-border-color);
       padding: 14px;
       border-radius: 6px;
-      width: fit-content;
+      width: min(628px, 100%);
       .att-box {
-        min-width: min(410px,calc(100vw - 60px));
-        max-width: 600px;
+        min-width: 0;
+        width: 100%;
         display: grid;
         gap: 12px;
         grid-template-rows: 1fr;
@@ -468,7 +473,6 @@ const handleDelete = () => {
       }
 
       .att-item {
-        cursor: pointer;
         div {
           align-self: center;
         }
@@ -477,7 +481,14 @@ const handleDelete = () => {
         border-radius: 4px;
         align-self: start;
         display: grid;
-        grid-template-columns: auto 1fr auto auto;
+        grid-template-columns: auto minmax(0, 1fr) auto auto;
+        @media (max-width: 600px) {
+          grid-template-columns: auto minmax(0, 1fr) auto;
+          .att-icon { grid-row: 1 / span 2; }
+          .att-name { min-height: 24px; }
+          .att-size { grid-area: 2 / 2; font-size: 12px; padding-left: 8px; }
+          .opt-icon { grid-column: 3; gap: 0; padding: 0; }
+        }
         .att-icon {
           display: grid;
         }
@@ -487,6 +498,8 @@ const handleDelete = () => {
         }
 
         .att-name {
+          display: block;
+          min-width: 0;
           margin-left: 8px;
           margin-right: 8px;
           white-space: nowrap;
@@ -523,12 +536,13 @@ const handleDelete = () => {
 
       border-bottom: 1px solid var(--light-border-color);
       margin-bottom: 20px;
-      padding-bottom: 8px;
+      padding-bottom: 14px;
+      font-size: 13px;
       @media (max-width: 1024px) {
         margin-bottom: 15px;
       }
       .date {
-        color: var(--regular-text-color);
+        color: var(--secondary-text-color);
         margin-bottom: 6px;
       }
 
@@ -543,12 +557,15 @@ const handleDelete = () => {
         margin-bottom: 6px;
 
         .send-name {
+          min-width: 0;
           color: var(--regular-text-color);
           display: flex;
           flex-wrap: wrap;
         }
 
         .send-name-title {
+          font-weight: 600;
+          color: var(--el-text-color-primary);
           padding-right: 5px;
         }
       }
@@ -593,6 +610,8 @@ const handleDelete = () => {
 
 .email-text {
   font-family: inherit;
+  font-size: 15px;
+  line-height: 1.85;
   white-space: pre-wrap;
   word-break: break-word;
   margin: 0;

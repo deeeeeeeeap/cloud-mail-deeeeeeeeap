@@ -3,7 +3,7 @@ import { isConfiguredDomain } from '../utils/domain-utils';
 import accountService from './account-service';
 import orm from '../entity/orm';
 import user from '../entity/user';
-import { and, asc, count, desc, eq, inArray, ne, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, getTableColumns, inArray, ne, sql } from 'drizzle-orm';
 import { emailConst, isDel, roleConst, userConst } from '../const/entity-const';
 import kvConst from '../const/kv-const';
 import KvConst from '../const/kv-const';
@@ -20,8 +20,10 @@ import { t } from '../i18n/i18n'
 import reqUtils from '../utils/req-utils';
 import {oauth} from "../entity/oauth";
 import oauthService from "./oauth-service";
-import { chunkArray, truncateLikeTerm } from '../utils/sql-utils';
+import { chunkArray } from '../utils/sql-utils';
 import { selectLoginUserContext } from './login-user-info-query';
+
+const { password, salt, ...userListColumns } = getTableColumns(user);
 
 function assertValidNewPassword(password) {
 	if (typeof password !== 'string' || password.length < 6) {
@@ -199,8 +201,11 @@ const userService = {
 	},
 
 	async physicsDelete(c, params) {
-		let { userIds } = params;
-		userIds = userIds.split(',').map(Number);
+		const ids = String(params.userIds ?? '').split(',');
+		if (ids.some(id => !/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id)))) {
+			throw new BizError('Invalid user IDs', 400);
+		}
+		const userIds = [...new Set(ids.map(Number))];
 		for (const chunk of chunkArray(userIds)) {
 			const rows = await orm(c).select({ email: user.email }).from(user).where(inArray(user.userId, chunk)).all();
 			if (rows.some(row => emailUtils.isSameAddress(row.email, c.env.admin))) {
@@ -217,60 +222,53 @@ const userService = {
 		}
 	},
 
+	listPage(params, defaultSize, maxSize) {
+		const requestedSize = Number(params.size);
+		const size = Number.isSafeInteger(requestedSize) && requestedSize > 0
+			? Math.min(requestedSize, maxSize) : defaultSize;
+		const page = Number(params.num);
+		const offset = (page - 1) * size;
+		return { size, offset: Number.isSafeInteger(page) && page > 0 && Number.isSafeInteger(offset) ? offset : 0 };
+	},
+
 	async list(c, params) {
-
-		let { num, size, email, timeSort, status } = params;
-
-		size = Number(size);
-		num = Number(num);
-		timeSort = Number(timeSort);
-		params.isDel = Number(params.isDel);
-		if (size > 50) {
-			size = 50;
-		}
-
-		num = (num - 1) * size;
-
+		const { size, offset } = this.listPage(params, 15, 50);
+		const email = (params.email ?? '').trim();
+		const status = Number(params.status);
 		const conditions = [];
 
-		if (status > -1) {
+		if (Number(params.isDel) === isDel.DELETE || status === -2) {
+			conditions.push(eq(user.isDel, isDel.DELETE));
+		} else if (status === userConst.status.NORMAL || status === userConst.status.BAN) {
 			conditions.push(eq(user.status, status));
 			conditions.push(eq(user.isDel, isDel.NORMAL));
 		}
 
-
 		if (email) {
-			conditions.push(sql`${user.email} COLLATE NOCASE LIKE ${'%'+ truncateLikeTerm(email) + '%'}`);
+			if (email.length > 320) throw new BizError(t('searchTermTooLong'), 400);
+			// Literal substring search also handles '_' and '%' in addresses and long local parts.
+			conditions.push(sql`instr(lower(${user.email}), ${email.toLowerCase()}) > 0`);
 		}
 
-
-		if (params.isDel) {
-			conditions.push(eq(user.isDel, params.isDel));
-		}
-
-
-		const query = orm(c).select({
-			...user,
+		const db = orm(c);
+		const where = and(...conditions);
+		// 多条 OAuth 绑定也只展示最新的一条，避免重复用户挤占分页名额。
+		const latestBinding = sql`(
+			SELECT oauth_id FROM oauth AS link WHERE link.user_id = ${user.userId} ORDER BY oauth_id DESC LIMIT 1
+		)`;
+		const query = db.select({
+			...userListColumns,
 			username: oauth.username,
 			trustLevel: oauth.trustLevel,
 			avatar: oauth.avatar,
 			name: oauth.name
-		}).from(user).leftJoin(oauth, eq(oauth.userId, user.userId))
-			.where(and(...conditions));
-
-
-		if (timeSort) {
-			query.orderBy(asc(user.userId));
-		} else {
-			query.orderBy(desc(user.userId));
-		}
-
-		const list = await query.limit(size).offset(num);
-
-		const { total } = await orm(c)
-			.select({ total: count() })
-			.from(user)
-			.where(and(...conditions)).get();
+		}).from(user).leftJoin(oauth, eq(oauth.oauthId, latestBinding))
+			.where(where).orderBy(Number(params.timeSort) === 1 ? asc(user.userId) : desc(user.userId));
+		const [list, [{ total }]] = await db.batch([
+			query.limit(size).offset(offset),
+			db.select({ total: count() }).from(user).where(where)
+		]);
+		if (!list.length) return { list, total };
 		const userIds = list.map(user => user.userId);
 
 		const types = [...new Set(list.map(user => user.type))];
@@ -298,13 +296,10 @@ const userService = {
 			(row.isDel === isDel.DELETE ? delAccountMap : accountMap)[row.userId] = row.count;
 		}
 
+		const roles = new Map(roleList.map(role => [role.roleId, role]));
 		for (const user of list) {
 
 			const userId = user.userId;
-
-			// 管理列表不返回密码哈希和盐
-			delete user.password;
-			delete user.salt;
 
 			user.receiveEmailCount = receiveMap[userId] || 0;
 			user.sendEmailCount = sendMap[userId] || 0;
@@ -314,16 +309,10 @@ const userService = {
 			user.delSendEmailCount = delSendMap[userId] || 0;
 			user.delAccountCount = delAccountMap[userId] || 0;
 
-			const roleIndex = roleList.findIndex(roleRow => user.type === roleRow.roleId);
-			let sendAction = {};
-
-			if (roleIndex > -1) {
-				sendAction.sendType = roleList[roleIndex].sendType;
-				sendAction.sendCount = roleList[roleIndex].sendCount;
-				sendAction.hasPerm = true;
-			} else {
-				sendAction.hasPerm = false;
-			}
+			const role = roles.get(user.type);
+			const sendAction = role
+				? { sendType: role.sendType, sendCount: role.sendCount, hasPerm: true }
+				: { hasPerm: false };
 
 			if (emailUtils.isSameAddress(user.email, c.env.admin)) {
 				sendAction.sendType = constant.ADMIN_ROLE.sendType;

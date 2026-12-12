@@ -141,7 +141,7 @@ const handleResize = () => {
   opacity: 0;
   pointer-events: none;
   background: rgb(15 23 42 / 48%);
-  transition: opacity var(--transition-base);
+  transition: opacity var(--panel-slide);
   @media (max-width: 767px) {
     &.is-open {
       opacity: 1;
@@ -160,7 +160,7 @@ const handleResize = () => {
   visibility: hidden;
   pointer-events: none;
   transform: translateX(-100%);
-  transition: transform var(--transition-base), visibility var(--transition-base);
+  transition: transform var(--panel-slide), visibility var(--panel-slide);
   @media (max-width: 767px) {
     width: 260px;
   }
@@ -170,9 +170,6 @@ const handleResize = () => {
     pointer-events: auto;
     // Restore viewport positioning for the account dialogs after the slide.
     transform: none;
-    @media (min-width: 768px) {
-      position: relative;
-    }
   }
 }
 
@@ -180,16 +177,17 @@ const handleResize = () => {
 .main-box {
   position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
+  grid-template-columns: 0 minmax(0, 1fr);
+  transition: grid-template-columns var(--panel-slide);
   height: calc(100% - var(--header-height));
   min-width: 0;
   overflow: hidden;
-  &.with-accounts {
-    grid-template-columns: 228px minmax(0, 1fr);
-    @media (max-width: 767px) { grid-template-columns: minmax(0, 1fr); }
+  @media (min-width: 768px) {
+    &.with-accounts { grid-template-columns: 228px minmax(0, 1fr); }
   }
 }
 .main-view {
+  grid-column: 2;
   background: var(--el-bg-color);
   min-width: 0;
   width: 100%;

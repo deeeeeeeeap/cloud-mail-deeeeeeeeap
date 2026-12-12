@@ -13,7 +13,7 @@ export function allEmailBatchDelete(params) {
 }
 
 export function allEmailLatest(emailId, {signal} = {}) {
-    return http.get('/allEmail/latest', {params: {emailId, lite: 1}, noMsg: true, timeout: 35 * 1000, signal})
+    return http.get('/allEmail/latest', {params: {emailId, lite: 1, nextBatch: 1}, noMsg: true, timeout: 35 * 1000, signal})
 }
 
 export function allEmailDetail(emailId, {signal} = {}) {

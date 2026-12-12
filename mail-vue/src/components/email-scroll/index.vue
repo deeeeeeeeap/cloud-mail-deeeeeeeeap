@@ -1,5 +1,5 @@
 <template>
-  <div class="email-container">
+  <div class="email-container" :class="{compact: isMobile}" :aria-busy="loading">
     <div class="header-actions" :class="{'has-filters': !!$slots.first}">
       <el-checkbox
           :aria-label="t('selectAll')"
@@ -16,19 +16,19 @@
           <Icon icon="ion:reload" width="18" height="18"/>
         </button>
         <slot name="actions"></slot>
-        <button v-perm="'email:delete'" type="button" class="icon delete action-icon"
+        <button v-perm="type === 'all-email' ? 'all-email:delete' : 'email:delete'" type="button" class="icon delete action-icon"
                 :aria-label="t('delete')" :title="t('delete')" v-if="selectedCount > 0" @click="handleDelete">
           <Icon icon="uiw:delete" width="16" height="16"/>
         </button>
-        <button v-perm="'email:delete'" type="button" class="icon delete action-icon"
+        <button type="button" class="icon action-icon" :disabled="markingRead"
                 :aria-label="t('markAsRead')" :title="t('markAsRead')" v-if="selectedCount > 0 && showUnread" @click="handleRead">
           <Icon icon="fluent:mail-read-20-regular" width="21" height="21"/>
         </button>
       </div>
 
       <div class="header-right">
-        <span class="email-count" v-if="total">{{ $t('emailCount', {total: total}) }}</span>
-        <button v-if="showAccountIcon" type="button" class="more-icon icon action-icon"
+        <span class="email-count" role="status" v-if="total">{{ selectedCount ? $t('ux.selectionCount', {count: selectedCount}) : $t('emailCount', {total}) }}</span>
+        <button v-if="showAccountIcon && settingStore.settings.manyEmail === 0" v-perm="'account:query'" type="button" class="more-icon icon action-icon"
                 :aria-label="t('emailAccount')" :title="t('emailAccount')" :aria-expanded="accountShow" @click="changeAccountShow">
           <Icon icon="akar-icons:dot-grid-fill" width="16" height="16"/>
         </button>
@@ -53,6 +53,7 @@
             <div :class="'email-row ' + props.type"
                  role="link" tabindex="0"
                  @keydown.enter.self.prevent="jumpDetails(item)"
+                 @keydown.space.self.prevent="item.checked = !item.checked"
                  :data-checked="item.checked"
                  :data-unread="showUnread && item.unread === EmailUnreadEnum.UNREAD"
                  @click="jumpDetails(item)"
@@ -66,14 +67,16 @@
               <el-checkbox :class=" props.type === 'all-email' ? 'all-email-checkbox' : 'checkbox'"
                            :aria-label="t('select') + ' ' + item.subject"
                            v-model="item.checked" @click.stop></el-checkbox>
-              <button type="button" @click.stop="starChange(item)" class="pc-star" v-if="showStar" :aria-label="t('starred')" :aria-pressed="!!item.isStar">
+              <button type="button" @click.stop="starChange(item)" class="pc-star" v-if="showStar" :title="t('starred')" :aria-label="t('starred')" :aria-pressed="!!item.isStar" :disabled="item.starring">
                 <Icon v-if="item.isStar" icon="fluent-color:star-16" width="20" height="20"/>
                 <Icon v-else icon="solar:star-line-duotone" width="18" height="18"/>
               </button>
               <div v-if="!showStar"></div>
               <div class="title title-column">
 
-                <div class="email-sender" :style=" (showStatus ? 'gap: 10px;' : '') + ((item.unread === EmailUnreadEnum.UNREAD && showUnread)  ? 'font-weight: bold' : '')">
+                <div class="email-sender">
+                  <span v-if="!isMobile && ['email','star'].includes(type)" class="sender-mark"
+                        :data-tone="item.senderTone" aria-hidden="true">{{ item.senderInitial }}</span>
                   <div class="email-status" v-if="showStatus">
                     <el-tooltip effect="dark" :content="item.statusIcon.content">
                       <Icon :icon="item.statusIcon.icon" :style="`color: ${item.statusIcon.color}`" width="20" height="20"/>
@@ -84,26 +87,23 @@
                       </el-tooltip>
                     </div>
                   </div>
-                  <div v-else></div>
-                  <span class="name">
+                  <span class="name" :title="item.senderTitle">
                     <span>
-                      <div class="unread" v-if="isMobile && (item.unread === EmailUnreadEnum.UNREAD && showUnread) "/>
-                      <slot name="name" :email="item"> {{ item.name }}</slot>
-                    </span>
-                    <span>
-                      <Icon v-if="item.isStar" icon="fluent-color:star-16" width="18" height="18"/>
+                      <slot name="name" :email="item">{{ item.senderLabel }}</slot>
                     </span>
                   </span>
                   <span class="phone-time">{{ item.formatCreateTime }}</span>
                 </div>
-                <div>
+                <div class="mail-summary">
                   <div class="email-text">
-                    <span class="email-subject" :style="(item.unread === EmailUnreadEnum.UNREAD && showUnread)  ? 'font-weight: bold' : ''">
-                      <div class="unread" v-if="!isMobile && (item.unread === EmailUnreadEnum.UNREAD && showUnread) "/>
+                    <span class="email-subject">
+                      <span v-if="item.attCount" class="attachment-mark" :title="t('attCount', {total: item.attCount})">
+                        <Icon icon="iconamoon:attachment-fill" width="16" height="16" :aria-label="t('attachments')" />
+                      </span>
                       <button v-if="item.code" type="button" class="code-tag" :aria-label="t('copy') + ' ' + item.code" @click.stop="copyCode(item.code)">{{ item.code }}</button>
                       <span class="subject-text">
                         <slot name="subject" :email="item" >
-                          {{ item.subject || '\u200B' }}
+                          {{ item.subject || '(' + t('noSubject') + ')' }}
                         </slot>
                       </span>
                     </span>
@@ -126,7 +126,12 @@
                 </div>
               </div>
               <div class="email-right" :style="showUserInfo ? 'align-self: start;':''">
-                <span class="email-time" :style="(item.unread === EmailUnreadEnum.UNREAD && showUnread) ? 'font-weight: bold' : ''">{{ item.formatCreateTime }}</span>
+                <span class="email-time">{{ item.formatCreateTime }}</span>
+                <button v-if="showUnread && item.unread === EmailUnreadEnum.UNREAD" type="button"
+                        class="quick-read" :aria-label="t('markAsRead')" :title="t('markAsRead')"
+                        :disabled="markingRead" @click.stop="emailRead(item.emailId)">
+                  <Icon icon="fluent:mail-read-20-regular" width="21" height="21"/>
+                </button>
               </div>
             </div>
             <skeletonBlock v-else-if="item.expand === 'loading'"
@@ -139,6 +144,9 @@
             <div class="noLoading" v-else-if="item.expand === 'noMoreData'">
               <div>{{ $t('noMoreData') }}</div>
             </div>
+            <div v-else-if="item.expand === 'retry'" class="noLoading">
+              <el-button link type="primary" @click="loadData">{{ $t('retry') }}</el-button>
+            </div>
           </template>
         </KeyedVirtualList>
       <skeletonBlock v-if="firstLoad && showFirstLoading"
@@ -148,7 +156,7 @@
                        :showStatus="showStatus"
                        :showUserInfo="showUserInfo"
                        :type="type"/>
-      <skeletonBlock v-if="loading"
+      <skeletonBlock v-else-if="loading"
                        :rows="skeletonRows"
                        :showStar="showStar"
                        :accountShow="accountShow"
@@ -156,7 +164,11 @@
                        :showUserInfo="showUserInfo"
                        :type="type"/>
       <div class="empty" v-if="noLoading && emailList.length === 0 && !loading && !loadError">
-        <el-empty :image-size="isMobile ? 120 : null" :description="$t('noMessagesFound')"/>
+        <div class="mail-empty" role="status">
+          <Icon :icon="filtered ? 'cloud-mail:search' : 'cloud-mail:inbox'" width="42" height="42" aria-hidden="true"/>
+          <p>{{ filtered ? t('ux.noMatchingMail') : t('noMessagesFound') }}</p>
+          <el-button v-if="filtered" link type="primary" @click="emit('clear-filters')">{{ t('ux.clearFilters') }}</el-button>
+        </div>
       </div>
       <div class="empty" v-if="loadError && emailList.length === 0 && !loading">
         <el-empty :image-size="isMobile ? 120 : null" :description="$t('listLoadFailed')">
@@ -242,7 +254,7 @@
               </div>
             </template>
           </el-dropdown-item>
-          <el-dropdown-item @click="rightDelete(rightClickEmail.emailId)">
+          <el-dropdown-item v-perm="type === 'all-email' ? 'all-email:delete' : 'email:delete'" @click="rightDelete(rightClickEmail.emailId)">
             <template #default>
               <div class="right-dropdown-item">
                 <Icon icon="uiw:delete" width="16" height="20" style="margin-left: 1px;margin-right: 3px" />
@@ -282,7 +294,6 @@ import {
 import {createEmailDetailView} from "@/components/email-scroll/email-detail-view.js";
 import {createPagePrefetchController} from "@/components/email-scroll/page-prefetch.js";
 import {createActiveRuntime} from "@/components/email-scroll/active-runtime.js";
-import {createEmailListScrollbarWatchSource} from "@/components/email-scroll/email-list-scrollbar-source.js";
 import {createSelectionState} from "@/components/email-scroll/selection-state.js";
 import {removeEmailsInPlace} from "@/components/email-scroll/email-list-mutations.js";
 
@@ -291,6 +302,8 @@ const props = defineProps({
   getEmailDetail: Function,
   emailDelete: Function,
   emailRead: Function,
+  unreadOnly: Boolean,
+  filtered: Boolean,
   starAdd: Function,
   starCancel: Function,
   cancelSuccess: Function,
@@ -337,7 +350,7 @@ const props = defineProps({
   }
 })
 
-const emit = defineEmits(['jump', 'refresh-before', 'delete-draft', 'right-search'])
+const emit = defineEmits(['jump', 'refresh-before', 'delete-draft', 'right-search', 'clear-filters'])
 const {t, locale} = useI18n()
 const settingStore = useSettingStore()
 const uiStore = useUiStore();
@@ -347,6 +360,8 @@ const loading = ref(false);
 const followLoading = ref(false);
 const noLoading = ref(false);
 const loadError = ref(false);
+const markingRead = ref(false)
+let listController
 const emailList = reactive([])
 const expandList = reactive([])
 const total = ref(0);
@@ -361,9 +376,9 @@ const pagePrefetch = createPagePrefetchController()
 // 最近一次加载完成、还没调度下一页预取的请求
 let prefetchRequest = null
 let refreshPending = false
-let isMobile = ref(innerWidth < 1367)
+const isMobile = ref(innerWidth < 700)
+let resizeObserver
 let skeletonRows = 0
-const timePaddingRight = ref('');
 const keyCount = ref(0);
 const dropdownRef = ref(null);
 const dropdownCloseLock = ref(false);
@@ -392,6 +407,7 @@ defineExpose({
   refreshList,
   deleteEmail,
   addItem,
+  localRead,
   handleList,
   emailList,
   firstLoad,
@@ -413,7 +429,8 @@ onDeactivated(() => {
 })
 
 function handleResize() {
-  isMobile.value = window.innerWidth < 1367
+  const width = scroll.value?.clientWidth
+  if (width) isMobile.value = width < (props.type === 'all-email' ? 920 : 700)
 }
 
 function handleWheel() {
@@ -444,11 +461,18 @@ const activeRuntime = createActiveRuntime({
 })
 
 onMounted(() => {
+  if (scroll.value && typeof ResizeObserver !== 'undefined') {
+    resizeObserver = new ResizeObserver(handleResize)
+    resizeObserver.observe(scroll.value)
+    handleResize()
+  }
   activeRuntime.activate()
 })
 
 onUnmounted(() => {
+  resizeObserver?.disconnect()
   requestCoordinator.invalidate()
+  listController?.abort()
   unregisterSessionResetter()
   activeRuntime.deactivate()
   clearTimeout(preloadTimer)
@@ -471,6 +495,7 @@ function onScroll(e) {
 
 
 const list = computed(() => {
+  if (loadError.value) return [...emailList, {emailId: 0, expand: 'retry'}]
   return [...emailList, ...expandList]
 })
 
@@ -481,23 +506,18 @@ function rowKey(item) {
 
 const itemHeight = computed(() => {
     if (props.type === 'all-email') {
-      return isMobile.value ? 132 : 65;
+      return isMobile.value ? 140 : 94;
     } else  {
-      return isMobile.value ? 83 : 48;
+      return isMobile.value ? 88 : 66;
     }
 })
 
-watch(createEmailListScrollbarWatchSource(emailList), () => {
-  updateHasScrollbar();
-})
-
-watch(scrollbarRef, () => {
-  updateHasScrollbar();
-})
-
 // 强制刷新 (itemHeight 更改后虚拟滚动列表不会自己更新)
-watch(itemHeight, () => {
+watch(itemHeight, (height, previous) => {
+  const index = Math.floor(scrollTop / previous)
   keyCount.value ++
+  scrollTop = index * height
+  nextTick(() => scrollbarRef.value?.scrollTo(index))
 })
 
 watch(followLoading, (isFollowLoading) => {
@@ -645,17 +665,6 @@ const handleContextmenu = (event, email) => {
   rightClickEmail.value.rightChecked = true
 }
 
-function updateHasScrollbar() {
-  nextTick(() => {
-    // 必须取本实例的滚动容器：keep-alive 下收件箱/已发送/全部邮件等多个列表同时存在，
-    // document.querySelector 只会命中 DOM 里的第一个，实例之间互相串味
-    const doc = scrollbarRef.value?.$el;
-    if (doc) {
-      timePaddingRight.value = doc.scrollHeight > doc.clientHeight ? '5px' : '15px';
-    }
-  })
-}
-
 function getSkeletonRows() {
   if (emailList.length > 20) return skeletonRows = 20
   if (emailList.length === 0) return skeletonRows = 1
@@ -703,12 +712,13 @@ function cleanSpace(text) {
 }
 
 function starChange(email) {
-
+  if (email.starring) return
   if (!email.isStar) {
 
     if (!props.allowStar) return;
 
     email.isStar = 1;
+    email.starring = true
     props.starAdd(email.emailId).then(() => {
       email.isStar = 1;
       invalidateEmailDetails({ emailIds: [email.emailId] })
@@ -716,10 +726,11 @@ function starChange(email) {
     }).catch(e => {
       console.error(e)
       email.isStar = 0
-    })
+    }).finally(() => { email.starring = false })
   } else {
 
     email.isStar = 0;
+    email.starring = true
     props.starCancel(email.emailId).then(() => {
       email.isStar = 0;
       invalidateEmailDetails({ emailIds: [email.emailId] })
@@ -727,7 +738,7 @@ function starChange(email) {
     }).catch(e => {
       console.error(e)
       email.isStar = 1;
-    })
+    }).finally(() => { email.starring = false })
   }
 }
 
@@ -736,26 +747,39 @@ function changeAccountShow() {
 }
 
 const handleRead = () => {
-  const emailIds = getSelectedMailsIds();
-  props.emailRead(emailIds);
-  localRead(emailIds);
-  invalidateEmailDetails({ emailIds })
+  return emailRead(getSelectedMailsIds())
 }
 
-function emailRead(emailId) {
-  props.emailRead([emailId])
-  localRead([emailId]);
-  invalidateEmailDetails({ emailIds: [emailId] })
+async function emailRead(ids) {
+  if (markingRead.value) return
+  const emailIds = Array.isArray(ids) ? ids : [ids]
+  if (!emailIds.length) return
+  const session = getSessionGeneration()
+  markingRead.value = true
+  try {
+    await props.emailRead(emailIds)
+    if (session !== getSessionGeneration()) return
+    localRead(emailIds)
+    invalidateEmailDetails({ emailIds })
+  } catch {
+    // Axios reports the failure. Keep the selection so the same action can be retried.
+  } finally {
+    markingRead.value = false
+  }
 }
 
 function localRead(emailIds) {
-  emailIds.forEach(emailId => {
-    const index = emailList.findIndex(email => email.emailId === emailId);
-    if (index > -1) {
-      emailList[index].unread = EmailUnreadEnum.READ;
-      emailList[index].checked = false;
+  if (props.unreadOnly) {
+    deleteEmail(emailIds)
+    return
+  }
+  const ids = new Set(emailIds)
+  for (const row of emailList) {
+    if (ids.has(row.emailId)) {
+      row.unread = EmailUnreadEnum.READ
+      row.checked = false
     }
-  })
+  }
 }
 
 function rightDelete(emailId) {
@@ -841,31 +865,37 @@ function deleteEmail(emailIds) {
   if (removed > 0 && total.value) {
     total.value = Math.max(0, total.value - removed);
   }
-  if (emailList.length < queryParam.size && !noLoading.value) {
-    getEmailList()
+  if (removed && emailList.length < queryParam.size && !noLoading.value) {
+    if (activeRuntime.isActive()) getEmailList()
+    else refreshPending = true
   }
 }
 
 function addItem(email) {
+  if (props.type === 'send') {
+    if (!accountStore.currentAccount.allReceive && Number(email.accountId) !== Number(accountStore.currentAccountId)) return false
+    // Only the server can reliably match recipients and ready attachments.
+    if (props.filtered || loading.value || refreshPending) {
+      refreshList()
+      return false
+    }
+  }
   pagePrefetch.invalidate()
 
+  // In ascending order a continuation page can have already loaded this ID.
+  if (email.emailId > latestEmail.value?.emailId) {
+    latestEmail.value = email
+  }
   const existIndex = emailList.findIndex(item => item.emailId === email.emailId)
 
   if (existIndex > -1) {
     return false;
   }
 
-  email.formatText = htmlToText(email);
-  email.formatCreateTime = fromNow(email.createTime);
-
   if (props.timeSort) {
     if (noLoading.value) {
       handleList([email]);
       emailList.push(email);
-    }
-
-    if (email.emailId > latestEmail.value?.emailId) {
-      latestEmail.value = email
     }
 
     total.value++
@@ -883,10 +913,6 @@ function addItem(email) {
       handleList([email]);
       emailList.push(email);
     }
-  }
-
-  if (email.emailId > latestEmail.value?.emailId) {
-    latestEmail.value = email
   }
 
   total.value++
@@ -940,7 +966,6 @@ function getEmailList(refresh = false) {
     }
 
   } else {
-    getSkeletonRows()
     emailId = 0
     loading.value = true
     scrollTop = 0
@@ -954,8 +979,10 @@ function getEmailList(refresh = false) {
 
   // 仅首屏/刷新(无游标)取 COUNT，翻页 withTotal=0 跳过总数统计
   const withTotal = emailId === 0 ? 1 : 0;
+  loadError.value = false
+  listController = new AbortController()
   const dataPromise = (!refresh && pagePrefetch.consume(pageKey))
-      || props.getEmailList(emailId, queryParam.size, withTotal, {withLatest: withTotal});
+      || props.getEmailList(emailId, queryParam.size, withTotal, {withLatest: withTotal, signal: listController.signal});
 
   dataPromise.then(async data => {
     if (!data || !requestCoordinator.isCurrent(request)) {
@@ -971,9 +998,7 @@ function getEmailList(refresh = false) {
     }));
 
 
-    if (refresh) {
-      emailList.length = 0
-    }
+    if (refresh) emailList.length = 0
 
     if (data.latestEmail) {
       latestEmail.value = data.latestEmail
@@ -1000,6 +1025,7 @@ function getEmailList(refresh = false) {
     followLoading.value = false;
     loadError.value = true;
   }).finally(() => {
+    listController = null
     loading.value = false
     if (requestCoordinator.finish(request)) {
       getEmailList(true)
@@ -1040,6 +1066,7 @@ function buildStatusIconMap() {
     8: { icon: 'bi:send-x-fill',         color: '#F56C6C', content: t('bounced') },
     4: { icon: 'bi:send-exclamation-fill', color: '#FBBD08', content: t('complained') },
     5: { icon: 'bi:send-arrow-up-fill',  color: '#FBBD08', content: t('delayed') },
+    6: { icon: 'bi:send-arrow-up-fill', color: '#FBBD08', content: t('sending') },
     7: { icon: 'ic:round-mark-email-read', color: '#FBBD08', content: t('noRecipient') },
   };
 }
@@ -1057,12 +1084,27 @@ watch(locale, () => {
 function handleList(list) {
   const icons = getStatusIconMap();
   list.forEach(email => {
+    let label = email.name || email.sendEmail || ''
+    let title = [email.name, email.sendEmail].filter(Boolean).join(' · ')
+    if (props.type === 'send') {
+      try {
+        const recipients = typeof email.recipient === 'string' ? JSON.parse(email.recipient) : email.recipient
+        title = recipients?.map(item => item.address || item).join(', ') || email.toEmail
+      } catch {
+        title = email.toEmail
+      }
+      label = title || t('noRecipient')
+    }
+    email.senderLabel = label
+    email.senderTitle = title
+    email.senderInitial = Array.from(String(label).trim())[0]?.toUpperCase() || '?'
+    email.senderTone = (email.senderInitial.codePointAt(0) + label.length) % 5
     email.formatText = htmlToText(email)
     email.formatCreateTime = fromNow(email.createTime);
     if (email.isDel) {
       email.isDelContent = t('selectDeleted');
     }
-    email.statusIcon = icons[email.status];
+    email.statusIcon = icons[email.status] ?? icons[6];
   })
 }
 
@@ -1074,8 +1116,19 @@ function refresh() {
 function refreshList() {
   loadError.value = false;
   const canStartImmediately = requestCoordinator.invalidate({queueRefresh: true});
+  listController?.abort()
   invalidateEmailDetails({ emailIds: emailList.map(email => email.emailId) })
   pagePrefetch.invalidate();
+  getSkeletonRows()
+  latestEmail.value = null
+  prefetchRequest = null
+  isArriveBottom.value = false
+  emailList.length = 0
+  total.value = 0
+  noLoading.value = false
+  followLoading.value = false
+  clearTimeout(preloadTimer)
+  dropdownRef.value?.handleClose()
   if (canStartImmediately) {
     getEmailList(true);
   }
@@ -1083,6 +1136,7 @@ function refreshList() {
 
 function resetEmailSessionState() {
   requestCoordinator.invalidate()
+  listController?.abort()
   pagePrefetch.invalidate()
   prefetchRequest = null
   refreshPending = false
@@ -1106,6 +1160,7 @@ function loadData() {
 <style lang="scss" scoped>
 
 .email-container {
+  container-type: inline-size;
   display: grid;
   grid-template-rows: auto 1fr;
   padding: 0;
@@ -1130,6 +1185,14 @@ function loadData() {
     align-items: center;
     height: 100%;
     width: 100%;
+  }
+
+  .mail-empty {
+    display: grid;
+    justify-items: center;
+    gap: 12px;
+    color: var(--secondary-text-color);
+    svg { color: var(--el-color-primary-light-5); }
   }
 
   .noLoading {
@@ -1174,314 +1237,168 @@ function loadData() {
 
 :deep(.email-row) {
   display: flex;
-  padding: 8px 0;
-  justify-content: space-between;
-  border-bottom: 1px solid var(--el-border-color-lighter);
-  cursor: pointer;
   align-items: center;
   position: relative;
+  cursor: pointer;
+  padding: 0 18px 0 6px;
+  height: 66px;
+  border-bottom: 1px solid var(--el-border-color-lighter);
   transition: background-color var(--transition-fast);
-  height: 48px;
-  @media (max-width: 1366px) {
-    height: 83px;
-  }
-
-  @media (pointer: coarse) {
-    /* 触屏 */
-    user-select: none;
-  }
-  &.all-email {
-    height: 65px;
-    @media (max-width: 1366px) {
-      height: 132px;
-    }
-  }
-  .user-info {
-    display: flex;
-    flex-wrap: wrap;
-    column-gap: 10px;
-    margin-top: 5px;
-    margin-bottom: 2px;
-    color: var(--email-scroll-content-color);
-    @media (max-width: 1366px) {
-      flex-direction: column;
-    }
-
-    .user, .account {
-      overflow: hidden;
-      white-space: nowrap;
-      text-overflow: ellipsis;
-      display: flex;
-      align-items: center;
-      gap: 5px;
-      line-height: 20px;
-      max-width: 300px;
-      min-width: 0;
-
-      @media (max-width: 1223px) {
-        max-width: 280px;
-      }
-
-      span:first-child { flex-shrink: 0; }
-      span:last-child { overflow: hidden; text-overflow: ellipsis; }
+  &.all-email { height: 94px; }
+  @media (pointer: coarse) { user-select: none; }
+  &:focus-visible { outline-offset: -2px; }
+  &:hover, &:focus-within { background: var(--email-hover-background); }
+  &[data-checked="true"] { background: var(--el-color-primary-light-9); }
+  &[data-unread="true"] {
+    .name, .email-subject { font-weight: 650; }
+    .email-time, .phone-time { color: var(--el-color-primary); font-weight: 600; }
+    &::before {
+      content: '';
+      position: absolute;
+      inset: 15px auto 15px 0;
+      width: 3px;
+      border-radius: 0 2px 2px 0;
+      background: var(--el-color-primary);
     }
   }
 
-  .checkbox {
-    display: flex;
-    padding-left: 15px;
-    padding-right: 20px;
+  .checkbox, .all-email-checkbox {
+    flex: 0 0 38px;
+    height: 42px;
     justify-content: center;
   }
-
-  .all-email-checkbox {
-    display: flex;
-    padding-left: 15px;
-    padding-right: 20px;
-    justify-content: center;
-    @media (min-width: 1367px) {
-      justify-content: start;
-      height: 100%;
-      align-self: start;
-      padding-bottom: 30px;
-    }
+  .pc-star {
+    display: grid;
+    place-items: center;
+    width: 36px;
+    height: 40px;
+    margin-right: 10px;
+    color: var(--secondary-text-color);
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    &:hover { color: #c97715; background: var(--light-fill); }
   }
-
-  .title-column {
-    @media (max-width: 1366px) {
-      grid-template-columns: 1fr !important;
-      gap: 4px !important;
-    }
-  }
-
   .title {
+    display: grid;
+    grid-template-columns: minmax(140px, 22%) minmax(0, 1fr);
+    align-items: center;
+    gap: 22px;
     flex: 1;
     min-width: 0;
-    display: grid;
-    grid-template-columns: minmax(120px, 180px) minmax(0, 1fr);
-    gap: 16px;
-    @media (max-width: 1366px) {
-      padding-right: 15px;
-    }
-    @media (max-width: 1366px) {
-      grid-template-columns: 1fr;
-      gap: 4px;
-    }
-
-    .email-sender {
-      color: var(--el-text-color-primary);
-      display: grid;
-      grid-template-columns: auto minmax(0, 1fr) auto;
-
-      .email-status {
-        display: flex;
-        flex-direction: column;
-        align-content: center;
-        @media (max-width: 1366px) {
-          flex-direction: row;
-          gap: 5px;
-        }
-      }
-
-      .name {
-        display: grid;
-        gap: 5px;
-        grid-template-columns: auto 1fr;
-
-        > span:last-child {
-          display: flex;
-          align-items: center;
-        }
-
-        @media (min-width: 1366px) {
-          grid-template-columns: 1fr;
-          > span:last-child {
-            display: none;
-          }
-        }
-
-        > span:first-child {
-          overflow: hidden;
-          white-space: nowrap;
-          text-overflow: ellipsis;
-        }
-
-        .name-skeleton {
-          width: 150px;
-          height: 1rem;
-          @media (max-width: 767px) {
-            width: 130px;
-          }
-        }
-      }
-
-      .phone-time {
-        color: var(--secondary-text-color);
-        font-variant-numeric: tabular-nums;
-        font-weight: normal;
-        font-size: 12px;
-        @media (min-width: 1367px) {
-          display: none;
-        }
-      }
-    }
-
-    .email-text-skeleton {
-      .text-skeleton-one {
-        width: 80%;
-        height: 16px;
-        @media (max-width: 1366px) {
-          width: 40%;
-        }
-        @media (max-width: 767px) {
-          width: 70%;
-        }
-      }
-
-      .text-skeleton-two {
-        width: min(300px, 100%);
-        height: 16px;
-        @media (min-width: 1367px) {
-          display: none;
-        }
-        @media (max-width: 1366px) {
-          width: 100%;
-        }
-      }
-    }
-
-    .email-text {
-      display: grid;
-      grid-template-columns: minmax(0, auto) minmax(0, 1fr);
-      @media (max-width: 1366px) {
-        grid-template-columns: 1fr;
-      }
-
-      .email-subject {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        overflow: hidden;
-        white-space: nowrap;
-        min-width: 0;
-        @media (min-width: 1367px) {
-          padding-left: 5px;
-        }
-      }
-
-      .code-tag {
-        flex: 0 0 auto;
-        max-width: 170px;
-        height: 20px;
-        line-height: 20px;
-        font-size: 12px;
-        font-family: ui-monospace, Consolas, monospace;
-        padding: 0 6px;
-        border-radius: 4px;
-        background: var(--el-color-primary-light-9);
-        color: var(--el-color-primary);
-        overflow: hidden;
-        white-space: nowrap;
-        text-overflow: ellipsis;
-        cursor: pointer;
-      }
-
-      .subject-text {
-        overflow: hidden;
-        white-space: nowrap;
-        text-overflow: ellipsis;
-        min-width: 0;
-      }
-
-      .email-content {
-        overflow: hidden;
-        white-space: nowrap;
-        text-overflow: ellipsis;
-        padding-left: 10px;
-        color: var(--email-scroll-content-color);
-        @media (max-width: 1366px) {
-          padding-left: 0;
-          margin-top: 0;
-        }
-      }
-    }
   }
-
-
-  .email-right {
-    color: var(--secondary-text-color);
-    font-variant-numeric: tabular-nums;
-    text-align: right;
-    font-size: 12px;
-    white-space: nowrap;
+  .email-sender, .email-subject, .email-status, .user, .account {
     display: flex;
-    padding-left: 15px;
     align-items: center;
-    @media (max-width: 1366px) {
-      display: none;
-    }
+    min-width: 0;
+    gap: 6px;
   }
-
-  .email-right-skeleton {
-    @media (max-width: 1366px) {
-      display: none;
-    }
+  .email-sender { gap: 10px; }
+  .email-status { flex-shrink: 0; }
+  .sender-mark {
+    display: grid;
+    place-items: center;
+    flex: 0 0 34px;
+    height: 34px;
+    border-radius: 50%;
+    font-weight: 600;
+    font-size: 14px;
+    background: color-mix(in srgb, currentColor 11%, var(--el-bg-color));
+    color: var(--el-color-primary);
+    &[data-tone="1"] { color: light-dark(#9c5421, #f5b071); }
+    &[data-tone="2"] { color: light-dark(#4163ab, #96b6fa); }
+    &[data-tone="3"] { color: light-dark(#78549d, #cca8f1); }
+    &[data-tone="4"] { color: light-dark(#a74c65, #fbadc5); }
   }
-
-  &[data-unread="true"] { background: var(--extra-light-fill); }
-  &:focus-visible { outline-offset: -2px; }
-
-  &:hover {
-    background-color: var(--email-hover-background);
-    z-index: 0;
+  .name, .subject-text, .email-content, .user span:last-child, .account span:last-child {
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    overflow: hidden;
+    min-width: 0;
   }
-
-  /* 勾选行给出明确但不刺眼的选中态 */
-  &[data-checked="true"],
-  &[data-checked="true"]:hover {
-    background-color: var(--el-color-primary-light-9);
+  .email-text { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .email-subject { font-weight: 500; }
+  .mail-summary { min-width: 0; }
+  .attachment-mark { display: inline-flex; flex-shrink: 0; color: var(--regular-text-color); }
+  .code-tag {
+    flex: 0 0 auto;
+    max-width: 45%;
+    height: 22px;
+    font: 600 13px/22px ui-monospace, Consolas, monospace;
+    padding: 0 7px;
+    border-radius: 4px;
+    background: var(--el-color-primary-light-9);
+    color: var(--el-color-primary);
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    cursor: pointer;
+    &:hover { background: var(--el-color-primary-light-8); }
   }
+  .email-content { color: var(--email-scroll-content-color); font-size: 13px; }
+  .user-info {
+    display: flex;
+    gap: 4px 16px;
+    margin-top: 4px;
+    font-size: 12px;
+    color: var(--secondary-text-color);
+    .user, .account { max-width: 50%; }
+  }
+  .email-right, .phone-time {
+    position: relative;
+    font-variant-numeric: tabular-nums;
+    font-size: 12px;
+    color: var(--secondary-text-color);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .phone-time { display: none; }
+  .email-right { min-width: 76px; margin-left: 12px; text-align: right; }
+  .quick-read {
+    display: grid;
+    place-items: center;
+    position: absolute;
+    top: 50%;
+    transform: translateY(-50%);
+    right: 0;
+    opacity: 0;
+    width: 38px;
+    height: 38px;
+    border-radius: var(--radius-sm);
+    color: var(--regular-text-color);
+    cursor: pointer;
+    pointer-events: none;
+    &:hover { background: var(--el-bg-color); color: var(--el-color-primary); }
+  }
+  &:focus-within .quick-read { opacity: 1; pointer-events: auto; }
+  &:focus-within .email-time:has(+ .quick-read) { visibility: hidden; }
+  @media (hover: hover) {
+    &:hover .quick-read { opacity: 1; pointer-events: auto; }
+    &:hover .email-time:has(+ .quick-read) { visibility: hidden; }
+  }
+  .name-skeleton { width: 112px; height: 16px; }
+  .text-skeleton-one { width: 45%; height: 16px; }
+  .text-skeleton-two { width: 80%; height: 14px; }
 }
 
-
-.phone-star {
-  display: none;
-}
-
-.pc-star {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  height: 40px;
-  flex-shrink: 0;
-  width: 40px;
-  color: var(--secondary-text-color);
-  border-radius: var(--radius-sm);
-  cursor: pointer;
-  &:hover { color: var(--el-color-primary); background: var(--base-fill); }
-}
-
-@media (max-width: 1366px) {
+.compact :deep(.email-row) {
+  height: 88px;
+  padding: 0 12px 0 3px;
+  &.all-email { height: 140px; }
+  .title { grid-template-columns: minmax(0, 1fr); gap: 3px; }
   .pc-star {
-    display: none;
+    position: absolute;
+    bottom: 7px;
+    right: 4px;
+    margin: 0;
+    width: 40px;
+    height: 40px;
   }
-  .phone-star {
-    display: block;
-    align-self: end;
-    padding-right: 16px;
-    padding-top: 8px;
-  }
-  .star-pd {
-    padding-top: 6px !important;
-  }
-}
-
-.email-time {
-  padding-right: v-bind(timePaddingRight);
-}
-
-:deep(.el-scrollbar__view) {
-  height: 100%;
+  .pc-star + .title .mail-summary { padding-right: 34px; }
+  .phone-time { display: block; margin-left: auto; }
+  .user-info { flex-direction: column; .user, .account { max-width: 100%; } }
+  .email-right, .email-right-skeleton { display: none; }
+  .email-text { gap: 1px; }
+  .name { font-size: 13px; }
 }
 
 .header-actions {
@@ -1490,7 +1407,7 @@ function loadData() {
   grid-template-areas: 'select actions meta';
   align-items: center;
   gap: 15px;
-  padding: 3px 15px;
+  padding: 8px 18px;
   box-shadow: var(--header-actions-border);
 
   &.has-filters {
@@ -1527,6 +1444,9 @@ function loadData() {
     color: var(--regular-text-color);
 
     .email-count {
+      max-width: 130px;
+      overflow: hidden;
+      text-overflow: ellipsis;
       white-space: nowrap;
       font-size: 12px;
       font-variant-numeric: tabular-nums;
@@ -1541,6 +1461,7 @@ function loadData() {
 
   /* Slot buttons use the same fixed touch target as the built-in actions. */
   :deep(.action-icon) {
+    cursor: pointer;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -1559,8 +1480,9 @@ function loadData() {
     outline: 2px solid var(--el-color-primary);
   }
 
-  @media (max-width: 767px) {
-    gap: 8px;
+  @container (max-width: 699px) {
+    gap: 3px 8px;
+    padding: 6px 15px;
 
     &.has-filters {
       grid-template-columns: auto minmax(0, 1fr) auto;
@@ -1570,6 +1492,11 @@ function loadData() {
     .header-filters {
       gap: 8px;
     }
+  }
+
+  @container (max-width: 420px) {
+    .header-right .email-count { max-width: 64px; }
+    :deep(.action-icon) { width: 36px; flex-basis: 36px; }
   }
 
   .more-icon {
@@ -1606,17 +1533,6 @@ function loadData() {
   padding-left: 14px;
 }
 
-.unread {
-  height: 6px;
-  width: 6px;
-  background: var(--el-color-primary);
-  box-shadow: 0 0 0 2px var(--el-color-primary-light-9);
-  margin-bottom: 2px;
-  margin-right: 5px;
-  border-radius: 50%;
-  display: inline-block;
-  justify-content: center;
-}
 
 ul {
   list-style: none;

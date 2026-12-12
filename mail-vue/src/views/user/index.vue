@@ -1,36 +1,45 @@
 <template>
-  <div class="user-box">
+  <div ref="userBox" class="user-box" :class="{'is-compact': contentWidth <= 610}">
     <div class="header-actions">
-      <button type="button" class="icon-button" :aria-label="$t('add')" :title="$t('add')" @click="openAdd">
-        <Icon aria-hidden="true" icon="ion:add-outline" width="23" height="23"/>
-      </button>
       <div class="search">
         <el-input
-            v-model="params.email"
+            v-model="searchEmail"
             class="search-input"
             :placeholder="$t('searchByEmail')"
+            :aria-label="$t('searchByEmail')"
+            clearable
+            @keyup.enter="search"
+            @clear="search"
         >
+          <template #prefix>
+            <button type="button" class="icon-button search-button" :aria-label="$t('searchByEmail')" :title="$t('searchByEmail')" @click="search">
+              <Icon aria-hidden="true" icon="iconoir:search" width="18" height="18"/>
+            </button>
+          </template>
         </el-input>
       </div>
-      <el-select v-model="params.status" placeholder="Select" class="status-select"
-                 :style="`width: ${locale === 'en' ? 95 : 80 }px`">
+      <el-select v-model="params.status" :aria-label="$t('tabStatus')" class="status-select" @change="search">
         <el-option :key="-1" :label="$t('all')" :value="-1"/>
         <el-option :key="0" :label="$t('active')" :value="0"/>
         <el-option :key="1" :label="$t('banned')" :value="1"/>
         <el-option :key="-2" :label="$t('deleted')" :value="-2"/>
       </el-select>
-      <button type="button" class="icon-button" :aria-label="$t('searchByEmail')" :title="$t('searchByEmail')" @click="search">
-        <Icon aria-hidden="true" icon="iconoir:search" width="20" height="20"/>
+      <button type="button" class="add-user" :title="$t('addUser')" @click="openAdd">
+        <Icon aria-hidden="true" icon="ion:add-outline" width="18" height="18"/>
+        {{ $t('addUser') }}
       </button>
       <button type="button" class="icon-button" :aria-label="$t('order')" :title="$t('order')" @click="changeTimeSort">
-        <Icon aria-hidden="true" v-if="params.timeSort === 1" icon="material-symbols-light:timer-arrow-down-outline" width="28" height="28"/>
-        <Icon aria-hidden="true" v-else icon="material-symbols-light:timer-arrow-up-outline" width="28" height="28"/>
+        <Icon aria-hidden="true" v-if="params.timeSort === 0" icon="material-symbols-light:timer-arrow-down-outline" width="24" height="24"/>
+        <Icon aria-hidden="true" v-else icon="material-symbols-light:timer-arrow-up-outline" width="24" height="24"/>
       </button>
       <button type="button" class="icon-button" :aria-label="$t('refreshList')" :title="$t('refreshList')" @click="refresh">
         <Icon aria-hidden="true" icon="ion:reload" width="18" height="18"/>
       </button>
-      <button type="button" class="icon-button" :aria-label="$t('delete')" :title="$t('delete')" @click="delUser">
+      <button type="button" class="icon-button delete-button"
+              :disabled="!selection.length || tableLoading || deleting"
+              :aria-label="$t('delete') + ' (' + selection.length + ')'" :title="$t('delete')" @click="deleteUsers(selection)">
         <Icon aria-hidden="true" icon="uiw:delete" width="16" height="16"/>
+        <span v-if="selection.length" class="selection-count">{{ selection.length }}</span>
       </button>
     </div>
     <el-scrollbar ref="scrollbarRef" class="scrollbar">
@@ -41,7 +50,9 @@
         </div>
         <el-table
             @filter-change="tableFilter"
+            @selection-change="selection = $event"
             :empty-text="first ? '' : null"
+            :aria-busy="tableLoading"
             :data="users"
             :preserve-expanded-content="preserveExpanded"
             style="width: 100%;"
@@ -49,13 +60,17 @@
             @cell-contextmenu="handleContextmenu"
             :cell-class-name="cellClassName"
         >
+          <template v-if="tableFailed" #empty>
+            <el-button type="primary" link @click="getUserList">{{ t('retry') }}</el-button>
+          </template>
           <el-table-column :width="expandWidth" type="selection" :selectable="row => row.type !== 0" />
           <el-table-column show-overflow-tooltip :tooltip-formatter="tableRowFormatter" :label="$t('tabEmailAddress')"
                            :min-width="emailWidth">
             <template #default="props">
-              <div style="display: flex;gap: 5px">
-                <div class="email-row">{{ props.row.email }}</div>
-                <el-tag type="warning" v-if="props.row.username">L</el-tag>
+              <div class="user-address">
+                <button v-if="props.row.type !== 0 || userStore.user.type === 0" class="email-row" type="button" :title="props.row.email" @click="openDetails(props.row)">{{ props.row.email }}</button>
+                <span v-else class="email-row">{{ props.row.email }}</span>
+                <el-tag v-if="props.row.username" type="info" size="small" title="LinuxDo">L</el-tag>
               </div>
             </template>
           </el-table-column>
@@ -75,10 +90,10 @@
               {{ tzDayjs(props.row.createTime).format('YYYY-MM-DD HH:mm') }}
             </template>
           </el-table-column>
-          <el-table-column v-if="statusShow" min-width="60px" :label="$t('tabStatus')" prop="status">
+          <el-table-column v-if="statusShow" width="100" :label="$t('tabStatus')" prop="status">
             <template #default="props">
               <el-tag disable-transitions v-if="props.row.isDel === 1" type="info">{{ $t('deleted') }}</el-tag>
-              <el-tag disable-transitions v-else-if="props.row.status === 0" type="primary">{{ $t('active') }}</el-tag>
+              <el-tag disable-transitions v-else-if="props.row.status === 0" type="success">{{ $t('active') }}</el-tag>
               <el-tag disable-transitions v-else-if="props.row.status === 1" type="danger">{{ $t('banned') }}</el-tag>
             </template>
           </el-table-column>
@@ -89,11 +104,13 @@
               </div>
             </template>
           </el-table-column>
-          <el-table-column :label="$t('tabSetting')" :width="settingWidth">
+          <el-table-column :label="$t('tabSetting')" :width="settingWidth" align="center">
             <template #default="props">
-              <el-button size="small" type="primary" v-if="(props.row.type === 0 && userStore.user.type !== 0)" >{{ $t('action') }}</el-button>
-              <el-dropdown v-else >
-                <el-button size="small" type="primary">{{ $t('action') }}</el-button>
+              <button disabled class="row-actions" v-if="props.row.type === 0 && userStore.user.type !== 0">{{ $t('action') }}</button>
+              <el-dropdown v-else trigger="click">
+                <button type="button" class="row-actions" :aria-label="props.row.email + ' ' + $t('action')">
+                  {{ $t('action') }}<DropdownChevron/>
+                </button>
                 <template #dropdown>
                   <el-dropdown-menu>
                     <el-dropdown-item @click="openSetPwd(props.row)" >{{ $t('chgPwd') }}</el-dropdown-item>
@@ -178,8 +195,11 @@
         </el-button>
       </div>
     </el-dialog>
-    <el-dialog class="account-dialog" v-model="accountShow" :title="t('userAccount')" @closed="resetAccountList" >
-      <el-table :data="accountList" style="height: 480px" v-loading="accountLoading" element-loading-background="transparent" :empty-text="accountLoading ? '' : null">
+    <el-dialog class="account-dialog" v-model="accountShow" :title="t('userAccount')" @close="resetAccountList" >
+      <el-table :data="accountList" style="height: min(480px, 56vh)" v-loading="accountLoading" element-loading-background="transparent" :empty-text="accountLoading ? '' : null">
+        <template v-if="accountFailed" #empty>
+          <el-button type="primary" link @click="getAccountList">{{ t('retry') }}</el-button>
+        </template>
         <el-table-column property="email" :label="t('emailAccount')" >
           <template #default="props">
             <div class="email-row">{{ props.row.email }}</div>
@@ -191,10 +211,10 @@
             <el-tag type="info" disable-transitions v-if="props.row.isDel === 1">{{$t('deleted')}}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column :label="t('action')" :width="locale === 'en' ? 75 : 65" >
+        <el-table-column :label="t('action')" :width="locale === 'en' ? 96 : 86" >
           <template #default="props">
             <el-dropdown trigger="click">
-              <el-button type="primary" size="small">{{t('action')}}</el-button>
+              <button type="button" class="row-actions">{{t('action')}}<DropdownChevron/></button>
               <template #dropdown>
                 <el-dropdown-menu>
                   <el-dropdown-item @click="deleteAccount(props.row)">{{ $t('delete') }}</el-dropdown-item>
@@ -204,14 +224,17 @@
           </template>
         </el-table-column>
       </el-table>
-      <div class="account-pagination">
+      <div v-if="accountTotal > accountParams.size" class="account-pagination">
         <el-pagination
             :disabled="accountLoading"
             background
 
             layout="prev, pager, next"
-            :pager-count="3"
-            :total="accountParams.total"
+            size="small"
+            :pager-count="5"
+            :current-page="accountParams.num"
+            :page-size="accountParams.size"
+            :total="accountTotal"
             @current-change="accountCurChange"
         />
       </div>
@@ -341,7 +364,7 @@
               </div>
             </template>
           </el-dropdown-item>
-          <el-dropdown-item v-if="rightClickUser.type !== 0" @click="delOneUser(rightClickUser)" >
+          <el-dropdown-item v-if="rightClickUser.type !== 0" :disabled="deleting" @click="deleteUsers([rightClickUser])" >
             <template #default>
               <div class="right-dropdown-item" >
                 <Icon icon="uiw:delete" width="18" height="18" style="margin-left: 1px;margin-right: 1px" />
@@ -357,6 +380,8 @@
 
 <script setup>
 import UiSelect from "@/components/ui-select/index.vue";
+import DropdownChevron from "@/components/dropdown-chevron/index.vue";
+import {useElementSize} from '@vueuse/core'
 import {defineOptions, h, onMounted, onUnmounted, reactive, ref, watch} from 'vue'
 import {
   userList,
@@ -379,12 +404,15 @@ import {isEmail} from "@/utils/verify-utils.js";
 import {useRoleStore} from "@/store/role.js";
 import {useUserStore} from "@/store/user.js";
 import {useI18n} from 'vue-i18n';
+import {createAdminPage} from './admin-page.js'
 
 defineOptions({
   name: 'user'
 })
 
 const {t, locale} = useI18n();
+const userBox = ref(null)
+const {width: contentWidth} = useElementSize(userBox)
 const roleStore = useRoleStore()
 const userStore = useUserStore()
 const settingStore = useSettingStore()
@@ -404,13 +432,17 @@ const phonePageShow = ref(false)
 const detailsShow = ref(false);
 const layout = ref('prev, pager, next,  sizes, total')
 const pageSize = ref('')
-const users = ref([])
+const userPage = createAdminPage(userList)
+const {rows: users, total, loading: tableLoading, failed: tableFailed} = userPage
+const accountPage = createAdminPage(({userId, num, size}, options) => userAllAccount(userId, num, size, options))
+const {rows: accountList, total: accountTotal, loading: accountLoading, failed: accountFailed} = accountPage
+const searchEmail = ref('')
+const selection = ref([])
+const deleting = ref(false)
 const tableRef = ref({})
 const userDetails = ref({})
-const total = ref(0)
 const first = ref(true)
 const scrollbarRef = ref(null)
-const accountLoading = ref(false)
 const dropdownRef = ref(null);
 const dropdownShow = ref(false);
 const rightClickUser = ref({});
@@ -454,15 +486,12 @@ const accountShow = ref(false)
 const addLoading = ref(false);
 const setTypeShow = ref(false)
 const setPwdShow = ref(false)
-const pagerCount = ref(10)
+const pagerCount = ref(7)
 const settingLoading = ref(false)
-const tableLoading = ref(true)
 const roleList = reactive([])
-const accountList = reactive([])
 const accountParams = reactive({
   size: 10,
-  num: 0,
-  total: 0,
+  num: 1,
   userId: 0,
 })
 
@@ -471,20 +500,23 @@ roleSelectUse().then(list => {
   roleList.push(...list)
 })
 
-const paramsStar = localStorage.getItem('user-params')
-if (paramsStar) {
-  const localParams = JSON.parse(paramsStar)
-  params.num = localParams.num
-  params.size = localParams.size
-  params.timeSort = localParams.timeSort
-  params.status = localParams.status
+try {
+  const saved = JSON.parse(localStorage.getItem('user-params')) || {}
+  if (Number.isSafeInteger(saved.num) && saved.num > 0) params.num = saved.num
+  if ([10, 15, 20, 25, 30, 50].includes(saved.size)) params.size = saved.size
+  if ([0, 1].includes(saved.timeSort)) params.timeSort = saved.timeSort
+  if ([-2, -1, 0, 1].includes(saved.status)) params.status = saved.status
+} catch {
+  // Storage can be unavailable or contain preferences from an older version.
 }
 
-watch(() => params, () => {
-  localStorage.setItem('user-params', JSON.stringify(params))
-}, {
-  deep: true
-})
+watch(params, ({num, size, timeSort, status, email}) => {
+  try {
+    localStorage.setItem('user-params', JSON.stringify({num: email ? 1 : num, size, timeSort, status}))
+  } catch {
+    // Preferences are optional.
+  }
+}, {immediate: true})
 
 watch(() => roleStore.refresh, () => {
   roleSelectUse().then(list => {
@@ -493,9 +525,7 @@ watch(() => roleStore.refresh, () => {
   })
 })
 
-watch(() => userStore.refreshList, () => {
-  getUserList(false)
-})
+watch(() => userStore.refreshList, getUserList)
 
 getUserList()
 
@@ -512,12 +542,12 @@ function handleWheel() {
 }
 
 onMounted(() => {
-  window.addEventListener('resize', handleResize)
   window.addEventListener('wheel', handleWheel)
 })
 
 onUnmounted(() => {
-  window.removeEventListener('resize', handleResize)
+  userPage.reset()
+  accountPage.reset()
   window.removeEventListener('wheel', handleWheel)
 })
 
@@ -552,38 +582,31 @@ const handleContextmenu = (row, column, cell, event) => {
   rightClickUser.value = row;
 }
 
-function deleteAccount(account) {
-  ElMessageBox.confirm(t('delConfirm', {msg: account.email}), {
-    confirmButtonText: t('confirm'),
-    cancelButtonText: t('cancel'),
-    type: 'warning'
-  }).then(() => {
-    userDeleteAccount(account.accountId).then(() => {
-      getAccountList()
-      ElMessage({
-        message: t('delSuccessMsg'),
-        type: "success",
-        plain: true
-      })
-    })
-  });
+async function deleteAccount(account) {
+  if (accountLoading.value || deleting.value) return
+  const userId = accountParams.userId
+  if (!await confirmRemoval(t('delConfirm', {msg: account.email}), () => userDeleteAccount(account.accountId))) return
+  if (accountShow.value && accountParams.userId === userId) getAccountList()
+  getUserList()
 }
+
 function accountCurChange(e) {
+  if (e === accountParams.num || !accountShow.value) return
   accountParams.num = e
   getAccountList()
 }
 
 function resetAccountList() {
-  accountList.length = 0
-  accountParams.num = 0
-  accountParams.size = 10
-  accountParams.total = 0
+  accountPage.reset()
+  accountParams.num = 1
+  accountParams.userId = 0
 }
 
 function openAccountList(userId) {
+  resetAccountList()
   accountParams.userId = userId
-  getAccountList(true)
   accountShow.value = true
+  getAccountList()
 }
 
 function openDetails(user) {
@@ -591,14 +614,8 @@ function openDetails(user) {
   detailsShow.value = true;
 }
 
-function getAccountList(loading = false) {
-  accountLoading.value = loading
-  userAllAccount(accountParams.userId,accountParams.num, accountParams.size).then(({list,total}) => {
-    accountList.length = 0
-    accountList.push(...list)
-    accountParams.total = total
-    accountLoading.value = false
-  })
+function getAccountList() {
+  return accountPage.load(accountParams)
 }
 
 function tableFilter(e) {
@@ -748,7 +765,7 @@ function submit() {
       plain: true
     })
     resetAddForm()
-    getUserList(false)
+    getUserList()
   }).finally(res => {
     addLoading.value = false
   })
@@ -808,43 +825,32 @@ function resetSendCount(user) {
   });
 }
 
-function delUser(user) {
-  const rows = tableRef.value.getSelectionRows();
-  const userIds = rows.map(row => row.userId);
-  if (userIds.length === 0) {
-    return;
-  }
-  ElMessageBox.confirm(t('delUsersConfirm'), {
-    confirmButtonText: t('confirm'),
-    cancelButtonText: t('cancel'),
-    type: 'warning'
-  }).then(() => {
-    userDelete(userIds).then(() => {
-      ElMessage({
-        message: t('delSuccessMsg'),
-        type: "success",
-        plain: true
-      })
-      getUserList(true)
+async function confirmRemoval(message, remove) {
+  deleting.value = true
+  try {
+    await ElMessageBox.confirm(message, {
+      confirmButtonText: t('confirm'),
+      cancelButtonText: t('cancel'),
+      type: 'warning'
     })
-  });
+    await remove()
+    ElMessage({message: t('delSuccessMsg'), type: 'success', plain: true})
+    return true
+  } catch {
+    // Cancellation needs no toast; the HTTP interceptor reports server errors.
+    return false
+  } finally {
+    deleting.value = false
+  }
 }
 
-function delOneUser(user) {
-  ElMessageBox.confirm(t('delConfirm', {msg: user.email}), {
-    confirmButtonText: t('confirm'),
-    cancelButtonText: t('cancel'),
-    type: 'warning'
-  }).then(() => {
-    userDelete([user.userId]).then(() => {
-      ElMessage({
-        message: t('delSuccessMsg'),
-        type: "success",
-        plain: true
-      })
-      getUserList(true)
-    })
-  });
+async function deleteUsers(rows) {
+  if (!rows.length || tableLoading.value || deleting.value) return
+  const ids = rows.map(row => row.userId)
+  const message = rows.length === 1
+    ? t('delConfirm', {msg: rows[0].email})
+    : t('delUsersConfirm') + ' (' + rows.length + ')'
+  if (await confirmRemoval(message, () => userDelete(ids))) getUserList()
 }
 
 function restore(user) {
@@ -867,7 +873,7 @@ function restore(user) {
     type: 'warning'
   }).then(() => {
     userRestore(user.userId, type.value).then(() => {
-      user.isDel = 0
+      getUserList()
       ElMessage({
         message: t('restoreSuccessMsg'),
         type: "success",
@@ -885,6 +891,7 @@ function httpSetStatus(user) {
   let status = user.status ? 0 : 1
   userSetStatus({status: status, userId: user.userId}).then(() => {
     user.status = status
+    if (params.status >= 0 || tableLoading.value) getUserList()
     ElMessage({
       message: t('saveSuccessMsg'),
       type: "success",
@@ -916,6 +923,7 @@ function resetUserForm() {
 }
 
 function search() {
+  params.email = searchEmail.value.trim()
   params.num = 1
   getUserList()
 }
@@ -966,6 +974,7 @@ function openSetPwd(user) {
 }
 
 function refresh() {
+  searchEmail.value = ''
   params.email = ''
   params.num = 1
   params.status = -1
@@ -984,58 +993,41 @@ function changeTimeSort() {
 }
 
 function numChange(num) {
+  if (num === params.num) return
   params.num = num
   getUserList()
 }
 
 function sizeChange(size) {
+  if (size === params.size) return
   params.size = size
+  params.num = 1
   getUserList()
 }
 
-function getUserList(loading = true) {
-
-  tableLoading.value = loading
-  const newParams = {...params}
-
-  if (newParams.status === -2) {
-    delete newParams.status
-    newParams.isDel = 1
-  }
-  userList(newParams).then(data => {
-    users.value = data.list.map(item => ({...item, checkedClass: ''}))
-    total.value = data.total
-    scrollbarRef.value?.setScrollTop(0);
-  }).finally(() => {
-    tableLoading.value = false
-    setTimeout(() => {
-      first.value = false
-    }, 200)
-  })
+async function getUserList() {
+  dropdownRef.value?.handleClose?.()
+  tableRef.value?.clearSelection?.()
+  if (await userPage.load(params)) scrollbarRef.value?.setScrollTop(0)
+  if (!tableLoading.value) first.value = false
 }
 
-function handleResize() {
-  adjustWidth()
-}
-
-adjustWidth()
-
-function adjustWidth() {
-  const width = window.innerWidth
-  statusShow.value = width > 1090
-  createTimeShow.value = width > 1367
-  accountNumShow.value = width > 650
-  sendNumShow.value = width > 685
-  typeShow.value = width > 767
-  emailWidth.value = width > 480 ? 230 : null
-  settingWidth.value = width < 480 ? (locale.value === 'en' ? 85 : 75) : null
-  expandWidth.value = width < 480 ? 30 : 35
-  pagerCount.value = width < 768 ? 7 : 11
-  receiveWidth.value = width < 480 ? 90 : null
+watch([contentWidth, locale], ([width]) => {
+  if (!width) return
+  statusShow.value = width >= 600
+  createTimeShow.value = width >= 1150
+  accountNumShow.value = width >= 710
+  sendNumShow.value = width >= 815
+  typeShow.value = width >= 960
+  emailWidth.value = width >= 480 ? 220 : 85
+  settingWidth.value = locale.value === 'en' ? 96 : 86
+  expandWidth.value = width < 480 ? 32 : 42
+  pagerCount.value = width < 420 ? 5 : 7
+  receiveWidth.value = locale.value === 'en' ? 112 : 102
   layout.value = width < 768 ? 'pager' : 'prev, pager, next,sizes, total'
   phonePageShow.value = width < 768
   pageSize.value = width < 380 ? 'small' : ''
-}
+})
 
 </script>
 
@@ -1084,36 +1076,71 @@ function adjustWidth() {
 }
 
 .header-actions {
-  padding: 9px 15px;
+  padding: 10px 16px;
   display: flex;
-  gap: 15px;
-  flex-wrap: wrap;
+  gap: 8px;
   align-items: center;
   box-shadow: var(--header-actions-border);
-  font-size: 18px;
+  color: var(--el-text-color-regular);
 
-  .search-input {
-    width: 100%;
-    max-width: 200px;
-  }
-
-  // 输入框吃掉这一行的剩余空间，不再按 100vw 减一个写死的预留量算宽度：
-  // 那个预留量没有算上下拉框、图标和它们之间的间距，也没有算上桌面端的侧栏
   .search {
-    flex: 1 1 0;
-    min-width: 120px;
-
-    :deep(.el-input-group) {
-      height: 28px;
-    }
-
-    :deep(.el-input__inner) {
-      height: 28px;
-    }
+    flex: 1;
+    min-width: 0;
+    max-width: 340px;
   }
 
-  .icon {
-    cursor: pointer;
+  .search-button {
+    width: 28px;
+    height: 28px;
+    margin-left: -4px;
+    color: var(--el-text-color-secondary);
+  }
+
+  :deep(.el-input__wrapper), :deep(.el-select__wrapper) { min-height: 36px; }
+  .status-select { width: 108px; }
+}
+
+.add-user, .row-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color var(--transition-fast), background-color var(--transition-fast);
+}
+
+.add-user {
+  margin-left: auto;
+  height: 36px;
+  padding: 0 12px;
+  font-size: 14px;
+  font-weight: 500;
+  background: var(--el-color-primary-light-9);
+  color: var(--el-color-primary);
+  &:hover { background: var(--el-color-primary-light-8); }
+}
+
+.row-actions {
+  color: var(--el-text-color-regular);
+  height: 30px;
+  padding: 0 4px;
+  font-size: 13px;
+  &:hover:not(:disabled), &[aria-expanded="true"] { color: var(--el-color-primary); background: var(--light-fill); }
+  &:disabled { color: var(--el-text-color-disabled); cursor: not-allowed; }
+  &[aria-expanded="true"] :deep(.dropdown-chevron) { transform: rotate(180deg); }
+}
+
+.user-box.is-compact {
+  .header-actions {
+    display: grid;
+    grid-template-columns: 1fr repeat(3, 36px);
+    gap: 6px;
+    padding: 8px 12px;
+    .search { grid-column: 1; max-width: none; }
+    .status-select { grid-column: 2 / -1; width: 100%; }
+    .add-user { margin: 0; justify-self: start; }
   }
 }
 
@@ -1121,16 +1148,35 @@ function adjustWidth() {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 40px;
-  height: 40px;
+  width: 36px;
+  height: 36px;
   padding: 0;
   color: inherit;
   border-radius: var(--radius-sm);
   cursor: pointer;
   transition: color var(--transition-fast), background-color var(--transition-fast), transform var(--transition-fast);
 
-  &:hover { color: var(--el-color-primary); background: var(--light-fill); }
-  &:active { transform: translateY(1px); }
+  &:not(:disabled):hover { color: var(--el-color-primary); background: var(--light-fill); }
+  &:not(:disabled):active { transform: translateY(1px); }
+  &:disabled { color: var(--el-text-color-disabled); cursor: not-allowed; }
+}
+
+.delete-button {
+  position: relative;
+  &:not(:disabled) { color: var(--el-color-danger); }
+}
+
+.selection-count {
+  position: absolute;
+  top: -2px;
+  right: -3px;
+  min-width: 17px;
+  padding: 0 3px;
+  border-radius: 9px;
+  background: var(--el-color-danger);
+  color: var(--el-color-white);
+  font-size: 11px;
+  line-height: 17px;
 }
 
 .container {
@@ -1182,6 +1228,7 @@ function adjustWidth() {
 }
 
 .pagination {
+  box-sizing: border-box;
   margin-top: 15px;
   margin-bottom: 20px;
   padding-right: 30px;
@@ -1201,15 +1248,21 @@ function adjustWidth() {
 
 
 .email-row {
+  color: var(--el-text-color-primary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.status-select {
-  :deep(.el-select__wrapper) {
-    min-height: 28px;
-  }
+.user-address { display: flex; align-items: center; gap: 6px; }
+
+button.email-row {
+  font: inherit;
+  min-width: 0;
+  padding: 0;
+  cursor: pointer;
+  text-align: left;
+  &:hover { color: var(--el-color-primary); text-decoration: underline; }
 }
 
 .dialog {
@@ -1269,6 +1322,7 @@ function adjustWidth() {
 
 :deep(.receive .cell) {
   white-space: nowrap;
+  padding-inline: 6px;
 }
 
 :deep(.send .cell) {

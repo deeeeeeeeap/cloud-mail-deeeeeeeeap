@@ -9,17 +9,17 @@
       <div v-infinite-scroll="getAccountList" :infinite-scroll-distance="600" :infinite-scroll-immediate="false">
         <el-card shadow="never" class="item" :class="itemBg(item.accountId)" v-for="(item, index) in accounts" :key="item.accountId"
                  @click="changeAccount(item)">
-          <button type="button" class="account" @click.stop="changeAccount(item)" :aria-pressed="accountStore.currentAccountId === item.accountId">
+          <button type="button" class="account" :title="item.email" @click.stop="changeAccount(item)" :aria-pressed="accountStore.currentAccountId === item.accountId">
             {{ item.email }}
           </button>
           <div class="opt">
             <div class="send-email" @click.stop>
-              <button type="button" class="account-action" :aria-label="$t('allMail')" :aria-pressed="!!item.allReceive" @click="setAllReceive(item)">
+              <button type="button" class="account-action" :disabled="changingReceive" :title="$t('allMail')" :aria-label="$t('allMail')" :aria-pressed="!!item.allReceive" @click="setAllReceive(item)">
                 <Icon :icon="item.allReceive ? 'fluent:mail-list-28-regular' : 'mdi:email-outline'" width="18" height="18"/>
               </button>
             </div>
             <div class="settings" @click.stop>
-              <button type="button" class="account-action" :aria-label="$t('copy') + ' ' + item.email" @click.stop="copyAccount(item.email)">
+              <button type="button" class="account-action" :title="$t('copyEmail')" :aria-label="$t('copy') + ' ' + item.email" @click.stop="copyAccount(item.email)">
                 <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></svg>
               </button>
               <el-dropdown v-if="!showNullSetting(item)" trigger="click">
@@ -54,7 +54,7 @@
         </template>
 
         <!-- Follow Loading Skeleton -->
-        <template v-if="accounts.length > 0 && !noLoading">
+        <template v-if="accounts.length > 0 && !noLoading && !loadFailed">
           <el-skeleton animated>
             <template #template>
               <el-card class="item">
@@ -68,7 +68,10 @@
           </el-skeleton>
         </template>
 
-        <div class="noLoading" v-if="noLoading && accounts.length > 0">
+        <div class="noLoading" v-if="loadFailed">
+          <el-button link type="primary" @click="getAccountList">{{ $t('retry') }}</el-button>
+        </div>
+        <div class="noLoading" v-else-if="noLoading && accounts.length >= queryParams.size">
           <div>{{ $t('noMoreData') }}</div>
         </div>
         <div class="empty" v-if="noLoading && accounts.length === 0">
@@ -126,6 +129,7 @@ import {
 import {isEmail} from "@/utils/verify-utils.js";
 import {useSettingStore} from "@/store/setting.js";
 import {useAccountStore} from "@/store/account.js";
+import {useUiStore} from "@/store/ui.js";
 import {useEmailStore} from "@/store/email.js";
 import {useUserStore} from "@/store/user.js";
 import {hasPerm} from "@/perm/perm.js"
@@ -137,6 +141,9 @@ import {loadAccountPage} from "@/layout/account/account-list-loader.js";
 const {t} = useI18n();
 const userStore = useUserStore();
 const accountStore = useAccountStore();
+const uiStore = useUiStore()
+const changingReceive = ref(false)
+const loadFailed = ref(false)
 const settingStore = useSettingStore();
 const emailStore = useEmailStore();
 const showAdd = ref(false)
@@ -174,7 +181,7 @@ if (hasPerm('account:query')) {
 }
 
 watch(() => accountStore.changeUserAccountName, () => {
-  accounts[0].name = accountStore.changeUserAccountName
+  if (accounts[0]) accounts[0].name = accountStore.changeUserAccountName
 })
 
 watch(() => settingStore.domainList, (list) => {
@@ -278,25 +285,29 @@ function openSetName(accountItem) {
   setNameShow.value = true
 }
 
-function setAllReceive(account) {
-  let allReceiveAccount = accounts.find(account => account.allReceive === AccountAllReceiveEnum.ENABLED);
-  if (allReceiveAccount && allReceiveAccount.accountId !== account.accountId) allReceiveAccount.allReceive = AccountAllReceiveEnum.DISABLED;
-  account.allReceive = account.allReceive === AccountAllReceiveEnum.DISABLED ? AccountAllReceiveEnum.ENABLED : AccountAllReceiveEnum.DISABLED;
-  accountSetAllReceive(account.accountId).catch(() => {
-    account.allReceive = account.allReceive === AccountAllReceiveEnum.DISABLED ? AccountAllReceiveEnum.ENABLED : AccountAllReceiveEnum.DISABLED;
-    if (allReceiveAccount) allReceiveAccount.allReceive = AccountAllReceiveEnum.ENABLED;
-  }).then(() => {
-    if (account.allReceive === AccountAllReceiveEnum.ENABLED) {
-      ElMessage({
-        message: t('setSuccess'),
-        type: 'success',
-        plain: true,
-      })
+async function setAllReceive(account) {
+  if (changingReceive.value) return
+  const session = getSessionGeneration()
+  changingReceive.value = true
+  try {
+    const enabled = await accountSetAllReceive(account.accountId)
+    if (session !== getSessionGeneration()) return
+    const current = accounts.find(item => item.accountId === account.accountId) || account
+    const next = enabled?.allReceive ?? (account.allReceive ? AccountAllReceiveEnum.DISABLED : AccountAllReceiveEnum.ENABLED)
+    for (const item of accounts) item.allReceive = AccountAllReceiveEnum.DISABLED
+    current.allReceive = next
+    const sameAccount = accountStore.currentAccountId === current.accountId
+    changeAccount(current)
+    if (sameAccount) {
+      emailStore.emailScroll?.refreshList()
+      emailStore.sendScroll?.refreshList()
     }
-    changeAccount(account);
-    emailStore.emailScroll?.refreshList();
-    emailStore.sendScroll?.refreshList();
-  })
+    ElMessage.success(t('setSuccess'))
+  } catch {
+    // Keep the confirmed mailbox state when the update fails.
+  } finally {
+    changingReceive.value = false
+  }
 }
 
 
@@ -318,7 +329,10 @@ function remove(account) {
   }).then(() => {
     accountDelete(account.accountId).then(() => {
       const index = accounts.findIndex(item => item.accountId === account.accountId);
-      accounts.splice(index, 1);
+      if (index >= 0) accounts.splice(index, 1);
+      if (accountStore.currentAccountId === account.accountId) {
+        changeAccount(accounts[0] || userStore.user.account)
+      }
       if (accounts.length < queryParams.size) {
         getAccountList()
       }
@@ -347,6 +361,7 @@ function refresh() {
 function changeAccount(account) {
   accountStore.currentAccountId = account.accountId
   accountStore.currentAccount = account
+  if (window.innerWidth < 768) uiStore.accountShow = false
 }
 
 function add() {
@@ -392,6 +407,7 @@ async function copyAccount(account) {
 function getAccountList() {
 
   if (loading.value || followLoading.value || noLoading.value) return;
+  loadFailed.value = false
 
   if (accounts.length === 0) {
     loading.value = true
@@ -412,15 +428,15 @@ function getAccountList() {
       if (list.length < queryParams.size) {
         noLoading.value = true
       }
-      if (accounts.length === 0 && list.length > 0) {
-        accountStore.currentAccount = list[0]
-      }
+      const current = list.find(item => item.accountId === accountStore.currentAccountId)
+      if (current) accountStore.currentAccount = current
 
       accounts.push(...list)
       loading.value = false
       followLoading.value = false
     },
     onError: () => {
+      loadFailed.value = true
       loading.value = false
       followLoading.value = false
     }
@@ -547,8 +563,8 @@ function submit() {
     box-shadow: none;
     border: 1px solid transparent;
     border-radius: var(--radius-md);
-    padding: 10px;
-    margin-bottom: 8px;
+    padding: 6px 10px;
+    margin-bottom: 4px;
     margin-left: 10px;
     margin-right: 10px;
     cursor: pointer;

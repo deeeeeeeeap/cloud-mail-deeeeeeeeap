@@ -1,8 +1,8 @@
 import http from '@/axios/index.js'
 
 
-export function userList(params) {
-    return http.get('/user/list', {params: {...params}})
+export function userList(params, {signal} = {}) {
+    return http.get('/user/list', {params: {...params}, signal})
 }
 
 export function userSetPwd(params) {
@@ -34,8 +34,8 @@ export function userRestore(userId,type) {
     return http.put('/user/restore', {userId,type})
 }
 
-export function userAllAccount(userId, num, size) {
-    return http.get('/user/allAccount', {params:{userId,num,size}})
+export function userAllAccount(userId, num, size, {signal} = {}) {
+    return http.get('/user/allAccount', {params:{userId,num,size}, signal})
 }
 
 export function userDeleteAccount(accountId) {

@@ -1,32 +1,41 @@
 <template>
   <div v-if="loading && first" class="maintenance-loading"><Loading/></div>
   <el-scrollbar v-else class="scrollbar">
-    <div class="maintenance" :aria-busy="loading">
+    <div class="maintenance" :aria-busy="loading || !!repairing">
       <div class="maintenance-heading">
-        <p>{{ $t('maintenanceDesc') }}</p>
-        <el-button :loading="loading" :disabled="!!repairing" @click="refresh">{{ $t('setupRefreshStatus') }}</el-button>
+        <div class="health-heading">
+          <h2>{{ $t('healthIssues') }}</h2>
+          <span v-if="health.checks" class="health-summary" role="status">
+            {{ $t('healthSummary', {passed: healthyCount, total: health.checks.length}) }}
+          </span>
+        </div>
+        <el-button :loading="loading" :disabled="!!repairing" @click="refresh">
+          <Icon v-if="!loading" icon="ion:reload" width="16" height="16" aria-hidden="true"/>
+          {{ $t('setupRefreshStatus') }}
+        </el-button>
       </div>
       <el-alert v-if="loadFailed" :title="$t('listLoadFailed')" type="error" :closable="false" show-icon/>
       <section v-if="health.checks" class="panel health-panel">
-        <div class="panel-heading">
-          <h2>{{ $t('healthIssues') }}</h2>
-          <span class="health-summary">{{ $t('healthSummary', {passed: healthyCount, total: health.checks.length}) }}</span>
-        </div>
         <ul class="health-checks">
-          <li v-for="check in health.checks" :key="check.key" class="health-check">
+          <li v-for="check in orderedChecks" :key="check.key" class="health-check" :class="{ 'needs-attention-row': !check.ok }">
             <div class="check-heading">
               <h3>{{ checkTitles[check.key] ? $t(checkTitles[check.key]) : check.key }}</h3>
-              <span class="check-status" :class="check.ok ? 'is-ok' : 'needs-attention'">
-                <span aria-hidden="true">{{ check.ok ? '✓' : '!' }}</span>
+              <span v-if="check.configured === false" class="check-status">{{ $t('setupMissing') }} ({{ $t('optional') }})</span>
+              <span v-else class="check-status" :class="check.ok ? 'is-ok' : 'needs-attention'">
+                <Icon :icon="check.ok ? 'cloud-mail:check' : 'fe:warning'" width="16" height="16" aria-hidden="true"/>
                 {{ check.ok ? $t('normal') : $t('warning') }}
               </span>
             </div>
-            <p>{{ check.message }}</p>
+            <p v-if="!check.ok">{{ checkMessage(check) }}</p>
           </li>
         </ul>
       </section>
 
-      <div v-if="health.lastAction" class="action-result" role="status">{{ actionResultText(health.lastAction) || $t('repairSuccess') }}</div>
+      <el-alert v-if="failedAction" :title="actionLabel(failedAction) + ': ' + $t('reqFailErrorMsg')" type="error" :closable="false" show-icon/>
+      <div v-else-if="health.lastAction && !repairing && !loadFailed" class="action-result" :class="{'has-warning': repairWarning}" role="status">
+        <Icon :icon="repairWarning ? 'fe:warning' : 'cloud-mail:check'" width="18" height="18" aria-hidden="true"/>
+        {{ repairMessage }}
+      </div>
       <div class="maintenance-actions">
         <section v-for="group in actionGroups" :key="group.title" class="panel action-panel">
           <div class="action-heading"><span class="action-mark"><Icon :icon="group.icon" width="22" height="22"/></span><h2>{{ $t(group.title) }}</h2></div>
@@ -34,7 +43,7 @@
           <div v-if="canRepair" class="repair-actions">
             <el-button v-for="[action, label] in group.actions" :key="action"
                 :loading="repairing === action" :disabled="loading || (!!repairing && repairing !== action)"
-                :type="action === 'codes-clear-stale' ? 'danger' : ''" plain @click="repair(action)">
+                :type="action === 'codes-clear-stale' ? 'danger' : failedCheck(action) ? 'primary' : ''" plain @click="repair(action)">
               {{ $t(label) }}
             </el-button>
           </div>
@@ -54,6 +63,7 @@
           <span class="manual-summary-leading">
             <span class="manual-summary-mark"><Icon icon="cloud-mail:send" width="18" height="18"/></span>
             <span class="manual-summary-label">{{ $t('manualDelivery') }}</span>
+            <span v-if="unknownCount != null" class="unknown-count">{{ unknownCount }}</span>
           </span>
           <DropdownChevron class="manual-chevron" :expanded="manualOpen"/>
         </button>
@@ -62,7 +72,7 @@
             <p class="panel-desc">{{ $t('manualDeliveryDesc') }}</p>
             <div class="repair-actions">
               <el-button v-for="[action, label] in manualActions" :key="action" type="danger" plain
-                  :loading="repairing === action" :disabled="loading || (!!repairing && repairing !== action)" @click="repair(action)">
+                  :loading="repairing === action" :disabled="!unknownCount || loadFailed || loading || (!!repairing && repairing !== action)" @click="repair(action)">
                 {{ $t(label) }}
               </el-button>
             </div>
@@ -80,10 +90,10 @@
           <div><dt>{{ $t('diagnosticPending') }}</dt><dd>{{ health.details.deliveryAttempts?.counts?.PENDING_ACK ?? '—' }}</dd></div>
           <div><dt>{{ $t('diagnosticDuration') }}</dt><dd>{{ health.details.durationMs ?? '—' }} ms</dd></div>
           <div><dt>{{ $t('diagnosticIndex') }}</dt><dd>{{ health.details.usesIndex == null ? '—' : health.details.usesIndex ? $t('yes') : $t('no') }}</dd></div>
-          <div><dt>{{ $t('diagnosticColumns') }}</dt><dd>{{ joinList(health.details.missingEmailColumns) }}</dd></div>
-          <div><dt>{{ $t('diagnosticIndexes') }}</dt><dd>{{ joinList(health.details.missingIndexes) }}</dd></div>
+          <div><dt>{{ $t('diagnosticColumns') }}</dt><dd>{{ joinList(health.details.missingColumns ?? health.details.missingEmailColumns) }}</dd></div>
+          <div><dt>{{ $t('diagnosticIndexes') }}</dt><dd>{{ joinList([...(health.details.missingIndexes || []), ...(health.details.missingSearchIndexes || [])]) }}</dd></div>
         </dl>
-        <pre class="query-plan">{{ health.details.queryPlan || '—' }}</pre>
+        <pre v-if="health.details.queryPlan" class="query-plan">{{ health.details.queryPlan }}</pre>
       </details>
     </div>
   </el-scrollbar>
@@ -104,15 +114,17 @@ defineOptions({
 })
 
 const {t} = useI18n()
-const loading = ref(true)
+const loading = ref(false)
 const first = ref(true)
 const repairing = ref('')
+const failedAction = ref('')
 const health = ref({})
 const loadFailed = ref(false)
 const manualOpen = ref(false)
 const canRepair = computed(() => hasPerm('maintenance:repair'))
 
 const healthyCount = computed(() => (health.value.checks || []).filter(check => check.ok).length)
+const orderedChecks = computed(() => [...(health.value.checks || [])].sort((a, b) => Number(a.ok) - Number(b.ok)))
 const actionGroups = [
   {title: 'safeRepair', icon: 'cloud-mail:tools', description: 'safeRepairDesc', actions: [
     ['schema', 'repairSchema'], ['indexes', 'repairIndexes'], ['search', 'rebuildSearch']
@@ -125,16 +137,44 @@ const actionGroups = [
   ]}
 ]
 const manualActions = [['delivery-ack-unknown', 'ackUnknownDelivery'], ['delivery-fail-unknown', 'failUnknownDelivery']]
+const unknownCount = computed(() => health.value.details?.deliveryAttempts?.counts?.UNKNOWN)
+const actionLabels = Object.fromEntries([...actionGroups.flatMap(group => group.actions), ...manualActions])
+const actionLabel = action => actionLabels[action] ? t(actionLabels[action]) : action
+const repairChecks = {schema: 'schema', indexes: 'indexes', search: 'emailSearch'}
+const failedCheck = action => health.value.checks?.find(check => check.key === repairChecks[action] && !check.ok)
+const repairWarning = computed(() => failedCheck(health.value.lastAction?.action))
+const repairMessage = computed(() => {
+  const result = health.value.lastAction
+  if (!result) return ''
+  const message = repairWarning.value
+    ? t('warning') + ': ' + checkMessage(repairWarning.value)
+    : actionResultText(result) || t('repairSuccess')
+  return actionLabel(result.action) + ': ' + message
+})
 const checkTitles = {
   d1: 'setupCheckD1', kv: 'setupCheckKv', r2: 'oss', cloudflareEmail: 'cloudflareEmailBinding',
   schema: 'databaseSchema', indexes: 'databaseIndexes', emailSearch: 'searchTable',
   deliveryAttempts: 'deliveryMaintenance', settingCache: 'settingsCache'
 }
 
+function checkMessage(check) {
+  const details = health.value.details
+  if (check.key === 'emailSearch' && details?.emailSearchTable && !details.missingSearchIndexes?.length
+      && details.emailTotal !== details.emailSearchRows) {
+    return t('diagnosticSearchRows') + ': ' + details.emailSearchRows + ' / ' + t('diagnosticEmailTotal') + ': ' + details.emailTotal
+  }
+  if (check.key === 'schema' && details?.missingColumns?.length) return t('diagnosticColumns') + ': ' + joinList(details.missingColumns)
+  if (check.key === 'indexes' && details?.missingIndexes?.length) return t('diagnosticIndexes') + ': ' + joinList(details.missingIndexes)
+  if (check.key === 'emailSearch' && details?.missingSearchIndexes?.length) return t('diagnosticIndexes') + ': ' + joinList(details.missingSearchIndexes)
+  if (['d1', 'kv', 'settingCache'].includes(check.key)) return t('setupMissing')
+  return check.message
+}
+
 async function refresh() {
-  if (loading.value && !first.value) return
+  if (loading.value || repairing.value) return
   loading.value = true
   loadFailed.value = false
+  failedAction.value = ''
   try {
     health.value = await maintenanceHealth()
   } catch {
@@ -146,20 +186,25 @@ async function refresh() {
 }
 
 async function repair(action) {
-  if (repairing.value || loading.value) return
-  try {
-    await ElMessageBox.confirm(repairConfirmText(action), t('warning'), {type: 'warning'})
-  } catch {
-    return
-  }
+  if (repairing.value || loading.value || !canRepair.value) return
+  const manual = manualActions.some(([key]) => key === action)
+  if (manual && (!unknownCount.value || loadFailed.value)) return
   repairing.value = action
   try {
-    const data = await maintenanceRepair(action)
-    health.value = data
-    loadFailed.value = false
-    ElMessage({message: actionResultText(data.lastAction) || t('repairSuccess'), type: 'success'})
+    const title = actionLabel(action) + (manual ? ' (' + unknownCount.value + ')' : '')
+    await ElMessageBox.confirm(repairConfirmText(action), title, {type: 'warning', confirmButtonText: actionLabel(action)})
   } catch {
-    // The API interceptor displays request failures; keep the last successful report.
+    repairing.value = ''
+    return
+  }
+  failedAction.value = ''
+  try {
+    const data = await maintenanceRepair(action)
+    if (data && typeof data === 'object') health.value = data
+    loadFailed.value = false
+    ElMessage({message: repairMessage.value || t('repairSuccess'), type: repairWarning.value ? 'warning' : 'success'})
+  } catch {
+    failedAction.value = action
   } finally {
     repairing.value = ''
   }
@@ -207,32 +252,36 @@ refresh()
 
 <style scoped lang="scss">
 .maintenance-loading { height: 100%; display: grid; place-items: center; }
-.scrollbar { height: 100%; background: var(--extra-light-fill); }
-.maintenance { max-width: 1440px; margin: 0 auto; padding: 24px; display: grid; gap: 20px; }
+.scrollbar { height: 100%; background: var(--el-bg-color); }
+.maintenance { max-width: 1320px; margin: 0 auto; padding: 24px 32px; display: grid; gap: 20px; grid-template-columns: minmax(0, 1fr); }
 .maintenance-heading { display: flex; align-items: center; justify-content: space-between; gap: 20px; }
-.maintenance-heading p, .panel-desc { color: var(--secondary-text-color); font-size: 13px; line-height: 1.65; }
-.maintenance-heading .el-button { flex-shrink: 0; }
-.panel { min-width: 0; padding: 24px; border: 1px solid var(--el-border-color-light); border-radius: var(--radius-lg); background: var(--el-bg-color); box-shadow: var(--shadow-card); }
+.health-heading { display: flex; align-items: baseline; gap: 4px 12px; flex-wrap: wrap; }
+.health-heading h2 { font-size: 17px; }
+.panel-desc { color: var(--secondary-text-color); font-size: 13px; line-height: 1.65; }
+.maintenance-heading .el-button { flex-shrink: 0; min-height: 36px; }
+.maintenance-heading .el-button :deep(svg) { margin-inline-end: 6px; }
+.panel { min-width: 0; }
 h2 { font-size: 15px; font-weight: 600; }
-.panel-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding-bottom: 20px; }
-.health-summary { font-size: 12px; color: var(--regular-text-color); padding: 4px 10px; border-radius: var(--radius-sm); background: var(--extra-light-fill); font-variant-numeric: tabular-nums; }
-.health-checks { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 24px; }
-.health-check { padding: 16px 0; border-top: 1px solid var(--el-border-color-lighter); }
-.health-check { min-width: 0; }
-.check-heading { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
-.check-heading h3 { font-size: 13px; font-weight: 500; }
-.check-status { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; font-size: 12px; }
-.check-status > span { display: grid; place-items: center; width: 16px; height: 16px; border-radius: 50%; font-size: 11px; }
-.is-ok { color: var(--el-color-success-dark-2); > span { background: var(--el-color-success-light-9); } }
-.needs-attention { color: var(--el-color-danger); > span { background: var(--el-color-danger-light-9); } }
-.health-check p { margin-top: 6px; font-size: 12px; line-height: 1.6; color: var(--secondary-text-color); overflow-wrap: anywhere; }
-.maintenance-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; align-items: stretch; }
-.action-panel { position: relative; display: grid; gap: 12px; }
-.action-heading { display: flex; align-items: center; gap: 12px; }
-.action-mark { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 12px; background: var(--el-color-primary-light-9); color: var(--el-color-primary); flex-shrink: 0; }
+.health-summary { font-size: 13px; color: var(--regular-text-color); font-variant-numeric: tabular-nums; }
+.health-checks { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(265px, 100%), 1fr)); gap: 1px; background: var(--el-border-color-lighter); border: 1px solid var(--el-border-color-lighter); border-radius: 8px; overflow: hidden; }
+.health-check { min-width: 0; padding: 14px 16px; background: var(--el-bg-color); }
+.health-check.needs-attention-row { grid-column: 1 / -1; background: var(--el-color-danger-light-9); }
+.check-heading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 4px 10px; }
+.check-heading h3 { font-size: 13px; font-weight: 500; overflow-wrap: anywhere; }
+.check-status { display: inline-flex; align-items: center; gap: 4px; color: var(--secondary-text-color); font-size: 12px; }
+.is-ok { color: var(--el-color-success-dark-2); }
+.needs-attention { color: var(--el-color-danger-dark-2); }
+.health-check p { margin-top: 6px; font-size: 12px; line-height: 1.6; color: var(--regular-text-color); overflow-wrap: anywhere; }
+.maintenance-actions { display: grid; gap: 0; }
+.action-panel { display: grid; grid-template-columns: minmax(148px, 0.9fr) minmax(180px, 1.45fr) minmax(205px, 2fr); align-items: center; gap: 12px 24px; padding: 22px 0; border-bottom: 1px solid var(--el-border-color-lighter); }
+.action-heading { display: flex; align-items: center; gap: 10px; overflow-wrap: anywhere; }
+.action-mark { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 8px; background: var(--el-color-primary-light-9); color: var(--el-color-primary); flex-shrink: 0; }
+.action-panel:last-child .action-mark { background: var(--el-color-success-light-9); color: var(--el-color-success-dark-2); }
 .repair-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.repair-actions .el-button { height: auto; min-height: 34px; margin: 0; padding: 8px 12px; white-space: normal; text-align: left; line-height: 1.4; }
-.manual-panel { padding: 0; overflow: hidden; }
+.action-panel .repair-actions { justify-content: flex-end; }
+.repair-actions .el-button { height: auto; min-height: 36px; max-width: 100%; margin: 0; padding: 8px 12px; white-space: normal; text-align: left; line-height: 1.4; overflow-wrap: anywhere; }
+.manual-panel { padding: 0; overflow: hidden; background: var(--extra-light-fill); border-radius: 8px; }
+.unknown-count { font-variant-numeric: tabular-nums; color: var(--regular-text-color); font-size: 13px; }
 .manual-summary { display: flex; align-items: center; justify-content: space-between; width: 100%; gap: 16px; min-height: 68px; padding: 16px 20px; border: 0; color: var(--el-text-color-primary); background: transparent; cursor: pointer; text-align: left; transition: background-color 180ms ease; }
 .manual-summary:hover { background: var(--el-fill-color-light); }
 .manual-summary:focus-visible { outline: 2px solid var(--el-text-color-secondary); outline-offset: -3px; }
@@ -245,28 +294,29 @@ h2 { font-size: 15px; font-weight: 600; }
 .manual-panel-body.is-open .manual-panel-inner { padding: 0 20px 20px; }
 .manual-panel-inner .panel-desc { margin: 0 0 14px; padding-top: 16px; border-top: 1px solid var(--el-border-color-lighter); }
 .manual-panel .repair-actions .el-button { min-height: 38px; padding: 9px 14px; }
-.diagnostics summary { font-size: 14px; font-weight: 500; }
+.diagnostics summary { font-size: 14px; font-weight: 500; padding: 8px 0; cursor: pointer; }
 .diagnostic-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; margin-top: 20px; }
 .diagnostic-grid dt { font-size: 12px; color: var(--secondary-text-color); margin-bottom: 4px; }
 .diagnostic-grid dd { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .query-plan { margin-top: 20px; padding: 14px; border-radius: var(--radius-md); background: var(--extra-light-fill); font-size: 12px; color: var(--regular-text-color); white-space: pre-wrap; overflow-wrap: anywhere; }
-.action-result { padding: 12px 16px; border: 1px solid var(--el-color-success-light-7); border-radius: var(--radius-md); background: var(--el-color-success-light-9); color: var(--el-color-success-dark-2); font-size: 13px; }
-@media (max-width: 1100px) {
-  .maintenance-actions { grid-template-columns: 1fr; }
-  .health-checks, .diagnostic-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.action-result { display: flex; align-items: center; gap: 8px; padding: 12px 16px; border-radius: 8px; background: var(--el-color-success-light-9); color: var(--el-color-success-dark-2); font-size: 13px; overflow-wrap: anywhere; }
+.action-result svg { flex-shrink: 0; }
+.action-result.has-warning { background: var(--el-color-warning-light-9); color: var(--el-color-warning-dark-2); }
+@media (max-width: 1200px) {
+  .action-panel { grid-template-columns: minmax(0, 1fr); }
+  .action-panel .repair-actions { justify-content: flex-start; }
+  .diagnostic-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 600px) {
   .maintenance { padding: 16px; gap: 16px; }
-  .maintenance-heading { align-items: start; gap: 12px; }
-  .panel { padding: 16px; }
-  .manual-panel { padding: 0; }
+  .maintenance-heading { gap: 12px; }
+  .health-check { padding: 11px 12px; }
+  .action-panel { padding: 16px 0; }
+  .repair-actions .el-button, .maintenance-heading .el-button { min-height: 44px; }
   .manual-summary { padding: 14px 16px; }
-  .manual-panel .repair-actions .el-button { min-height: 44px; }
   .manual-panel-inner { padding: 0 16px; }
   .manual-panel-body.is-open .manual-panel-inner { padding: 0 16px 16px; }
-  .health-checks { grid-template-columns: 1fr; gap: 16px; }
-  .health-check + .health-check { padding-top: 14px; border-top: 1px solid var(--el-border-color-lighter); }
-  .maintenance-actions { gap: 16px; }
+  .diagnostic-grid { gap: 16px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .manual-panel,

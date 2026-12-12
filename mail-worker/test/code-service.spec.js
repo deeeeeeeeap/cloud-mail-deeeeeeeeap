@@ -131,4 +131,38 @@ describe('code service', () => {
 			expiresInMinutes: 0
 		});
 	});
+
+	it('only exposes a code in its expiring field, not a card subject that stays visible', async () => {
+		const oldTime = new Date(Date.now() - (CODE_STALE_MINUTES + 1) * 60 * 1000).toISOString();
+		const recorder = createDbRecorder([{
+			emailId: 12,
+			code: '483920',
+			subject: 'Your verification code is 483920',
+			createTime: oldTime
+		}, {
+			emailId: 13,
+			code: '483920',
+			subject: 'New sign-in ４８３-９２０',
+			createTime: new Date().toISOString()
+		}]);
+		const result = await codeService.list({ env: { db: recorder.db } }, { stale: 'all', size: 10 }, 1);
+
+		expect(result.list[0].code).toBe('');
+		expect(result.list[0].subject).toBe('Your verification code is ******');
+		expect(result.list[1]).toMatchObject({ code: '483920', subject: 'New sign-in ******' });
+	});
+
+	it('supports an id-only list for low-cost background checks', async () => {
+		const recorder = createDbRecorder([{ emailId: 21 }, { emailId: 20 }]);
+		const result = await codeService.list({ env: { db: recorder.db } }, {
+			stale: 'fresh', size: 10, idsOnly: '1'
+		}, 1);
+
+		expect(result.list).toEqual([{ emailId: 21 }, { emailId: 20 }]);
+		const statement = recorder.statements[0];
+		expect(statement.sql).toContain('SELECT e.email_id AS emailId');
+		expect(statement.sql).toContain('e.user_id = ?');
+		expect(statement.sql).toContain('a.is_del = ?');
+		expect(statement.sql).not.toContain('e.code AS code');
+	});
 });

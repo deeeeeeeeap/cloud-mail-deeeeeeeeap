@@ -65,17 +65,16 @@ function navigate(name) {
 </script>
 
 <style lang="scss" scoped>
-.navigation-scroll { width: 216px; background: var(--aside-background); color: var(--nav-text); }
+.navigation-scroll { width: 100%; background: var(--aside-background); color: var(--nav-text); }
 .brand {
   display: flex;
   align-items: center;
   gap: 10px;
-  height: 84px;
+  height: var(--header-height);
   padding: 0 20px;
   font-size: 19px;
   font-weight: 650;
   color: #eff5ff;
-  letter-spacing: -0.5px;
   font-family: "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei", sans-serif;
 }
 .brand-mark {
@@ -84,35 +83,37 @@ function navigate(name) {
   flex-shrink: 0;
   width: 36px;
   height: 36px;
-  border-radius: 11px 11px 11px 3px;
+  border-radius: 8px 8px 8px 3px;
   background: var(--brand-accent);
   color: var(--aside-background);
-  transform: rotate(-6deg);
+  transform: rotate(-5deg);
 }
 .brand-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .el-menu {
   border: 0;
-  padding: 0 14px 24px;
+  padding: 10px 12px 20px;
   --el-menu-bg-color: transparent;
   --el-menu-text-color: var(--nav-text);
   --el-menu-hover-bg-color: var(--nav-hover);
   --el-menu-active-color: var(--nav-active-text);
 }
 .el-menu-item {
-  height: 44px;
-  margin: 4px 0;
+  height: 42px;
+  margin: 3px 0;
   padding: 0 12px !important;
   gap: 12px;
   border-radius: var(--radius-md);
   transition: background-color var(--transition-fast), color var(--transition-fast);
   svg { flex-shrink: 0; }
-  &.is-active { background: var(--nav-active); font-weight: 600; box-shadow: 0 2px 6px rgb(0 0 0 / 8%); }
+  &.is-active { background: var(--nav-active); font-weight: 600; }
+  &.is-active svg { color: var(--nav-active-text); }
   &:focus-visible { outline-color: var(--brand-accent); outline-offset: 2px; }
 }
 .manage-title {
-  margin: 28px 12px 10px;
+  margin: 16px 12px 8px;
+  padding-top: 16px;
+  border-top: 1px solid var(--nav-hover);
   font-size: 12px;
   color: var(--nav-heading);
-  letter-spacing: 0.08em;
 }
 </style>

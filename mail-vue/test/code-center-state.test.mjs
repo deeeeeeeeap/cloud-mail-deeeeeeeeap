@@ -33,7 +33,7 @@ function setup(request) {
     clearTimeout: id => timers.delete(id)
   }
   const state = new Function(...Object.keys(adapters), `${source}
-    return {refresh, loadMore, copyCode, codes, scope, params, first, loading, loadingMore, hasMore, displayCode, codeStatusText, waiting, pollForCodes, newCodeCount, backgroundFailed};`
+    return {search, refresh, loadMore, copyCode, codes, scope, params, first, loading, loadingMore, hasMore, loadFailed, displayCode, codeStatusText, waiting, pollForCodes, newCodeCount, backgroundFailed};`
   )(...Object.values(adapters))
   return {...state, clipboard, timers, listeners, document,
     unmount: () => unmount(),
@@ -157,8 +157,43 @@ test('background checks announce new IDs without reordering cards or using unsub
   state.params.query = 'half typed'
   await state.pollForCodes(new AbortController().signal)
   assert.equal(calls.at(-1).params.query, '')
+  assert.equal(calls.at(-1).params.idsOnly, 1)
   assert.equal(state.newCodeCount.value, 1)
   assert.deepEqual(state.codes.map(item => item.emailId), [3])
+  latest = 2
+  await state.loadMore()
+  assert.equal(calls.at(-1).params.idsOnly, undefined)
+  assert.equal(state.newCodeCount.value, 1)
+  assert.deepEqual(state.codes.map(item => item.emailId), [3, 2])
+  state.unmount()
+})
+
+test('waiting retries failed searches with the submitted query, not the current draft', async () => {
+  const calls = []
+  const state = setup(async (scope, params) => {
+    calls.push(params)
+    if (calls.length === 2) throw new Error('offline')
+    return {list: [row(5)]}
+  })
+  await settle()
+  state.params.query = ' submitted '
+  await state.search()
+  assert.equal(state.loadFailed.value, true)
+  state.params.query = 'unfinished'
+  await state.pollForCodes(new AbortController().signal)
+  assert.equal(calls.at(-1).query, 'submitted')
+  assert.equal(calls.at(-1).idsOnly, undefined)
+  assert.equal(state.loadFailed.value, false)
+  assert.deepEqual(state.codes.map(item => item.emailId), [5])
+  state.unmount()
+})
+
+test('the age label advances on the actual minute boundary without another request', async () => {
+  const state = setup(async () => ({list: [{...row(3, 70), ageMinutes: 13}]}))
+  await settle()
+  assert.equal(state.codeStatusText(state.codes[0]), 'ux.codeReceivedMinutes:13')
+  state.advance(10000)
+  assert.equal(state.codeStatusText(state.codes[0]), 'ux.codeReceivedMinutes:14')
   state.unmount()
 })
 

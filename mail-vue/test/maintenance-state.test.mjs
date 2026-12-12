@@ -17,7 +17,7 @@ function setup({health, repair = async () => ({}), confirm = async () => {}}) {
     ElMessage() {}, ElMessageBox: {confirm}, window: {innerWidth: 1440}
   }
   return new Function(...Object.keys(adapters), `${source}
-    return {refresh, repair, loading, first, health, repairing, loadFailed};`
+    return {refresh, repair, loading, first, health, repairing, loadFailed, failedAction, repairMessage, repairWarning, orderedChecks};`
   )(...Object.values(adapters))
 }
 
@@ -81,7 +81,40 @@ test('a failed repair releases the busy state and preserves the current report',
   await settle()
   await state.repair('schema')
   assert.equal(state.repairing.value, '')
+  assert.equal(state.failedAction.value, 'schema')
   assert.equal(state.health.value.checks[0].ok, false)
+})
+
+test('an open confirmation blocks additional requests and rejects duplicate writes', async () => {
+  let resolve, checks = 0, confirmations = 0
+  const state = setup({
+    health: async () => { checks++; return {} },
+    confirm: () => new Promise(done => { confirmations++; resolve = done })
+  })
+  await settle()
+  const pending = state.repair('schema')
+  await state.refresh()
+  await state.repair('search')
+  assert.equal(confirmations, 1)
+  assert.equal(checks, 1)
+  resolve()
+  await pending
+  assert.equal(state.repairing.value, '')
+})
+
+test('an unresolved search repair is highlighted ahead of healthy checks', async () => {
+  const state = setup({
+    health: async () => ({}),
+    repair: async () => ({
+      lastAction: {action: 'search'},
+      checks: [{key: 'd1', ok: true}, {key: 'emailSearch', ok: false, message: 'Incomplete'}]
+    })
+  })
+  await settle()
+  await state.repair('search')
+  assert.equal(state.orderedChecks.value[0].key, 'emailSearch')
+  assert.equal(state.repairWarning.value.key, 'emailSearch')
+  assert.match(state.repairMessage.value, /warning: Incomplete/)
 })
 
 test('a successful repair clears the previous health request failure', async () => {

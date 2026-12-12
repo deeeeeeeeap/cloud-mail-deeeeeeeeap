@@ -91,7 +91,7 @@ import {Icon} from "@iconify/vue/offline";
 import router from "@/router/index.js";
 import {useI18n} from 'vue-i18n';
 import {toUtc} from "@/utils/day.js";
-import {sleepUntil, waitUntilVisible} from "@/utils/time-utils.js";
+import {waitUntilVisible} from "@/utils/time-utils.js";
 import {createPollBackoff, trackUserActivity} from "@/utils/poll-backoff.js";
 import {createActiveTask} from "@/utils/active-task.js";
 import {useSettingStore} from "@/store/setting.js";
@@ -325,7 +325,8 @@ async function pollLatest(signal, backoff) {
       return;
     }
 
-    const latestId = sysEmailScroll.value.latestEmail?.emailId
+    const cursor = sysEmailScroll.value.latestEmail
+    const latestId = cursor?.emailId
 
     if (autoRefresh < 2) {
       continue
@@ -340,7 +341,7 @@ async function pollLatest(signal, backoff) {
     }
 
 
-    if (params.type !== 'receive') {
+    if (params.type !== 'receive' || params.name || params.subject || params.userEmail || params.accountEmail || params.searchText) {
       continue
     }
 
@@ -359,14 +360,13 @@ async function pollLatest(signal, backoff) {
       }
 
       // 确保回来之后条件没变
-      if (params.timeSort !== curTimeSort) {
+      if (signal.aborted || sysEmailScroll.value.latestEmail !== cursor || params.timeSort !== curTimeSort) {
         continue
       }
 
       for (let email of list) {
 
         sysEmailScroll.value.addItem(email)
-        if (!await sleepUntil(50, signal)) return
 
       }
 

@@ -10,7 +10,7 @@
           <span class="sender-name">{{ form.name }}</span>
           <span class="send-email"><{{ form.sendEmail }}></span>
         </div>
-        <button type="button" :disabled="sending || savingDraft" class="close-writer" :aria-label="$t('closeWindow')" @click="close">
+        <button type="button" :disabled="busy" class="close-writer" :aria-label="$t('closeWindow')" @click="close">
           <Icon icon="material-symbols-light:close-rounded" width="22" height="22"/>
         </button>
       </div>
@@ -48,10 +48,10 @@
         <el-input v-model="form.subject" :placeholder="t('subject')" />
         <tinyEditor :def-value="defValue" ref="editor" @change="change" @focus="focusChange" />
         <div class="button-item">
-          <button type="button" class="att-add icon-button" :aria-label="$t('attachments')" :title="$t('attachments')" @click="chooseFile">
+          <button type="button" class="att-add icon-button" :disabled="readingFiles" :aria-busy="readingFiles" :aria-label="$t('attachments')" :title="$t('attachments')" @click="chooseFile">
             <Icon aria-hidden="true" icon="iconamoon:attachment-fill" width="24" height="24"/>
           </button>
-          <button type="button" class="att-clear icon-button" :aria-label="$t('clear')" :title="$t('clear')" @click="clearContent">
+          <button type="button" class="att-clear icon-button" :disabled="readingFiles" :aria-label="$t('clear')" :title="$t('clear')" @click="clearContent">
             <Icon aria-hidden="true" icon="icon-park-outline:clear-format" width="24" height="24"/>
           </button>
           <div class="att-list">
@@ -65,9 +65,9 @@
             </div>
           </div>
           <div>
-            <el-button type="primary" :loading="sending" @click="sendEmail" v-if="form.sendType === 'reply'">{{ $t('reply') }}</el-button>
-            <el-button type="primary" :loading="sending" @click="sendEmail" v-else-if="form.sendType === 'forward'">{{ $t('forward') }}</el-button>
-            <el-button type="primary" :loading="sending" @click="sendEmail" v-else>{{ $t('send') }}</el-button>
+            <el-button type="primary" :loading="sending || readingFiles" @click="sendEmail">
+              {{ $t(form.sendType === 'reply' ? 'reply' : form.sendType === 'forward' ? 'forward' : 'send') }}
+            </el-button>
           </div>
         </div>
       </div>
@@ -121,6 +121,7 @@ import {base64Size, fileToBase64, formatBytes} from "@/utils/file-utils.js";
 import {getIconByName} from "@/utils/icon-utils.js";
 import sendPercent from "@/components/send-percent/index.vue"
 import {toOssDomain} from "@/utils/convert.js";
+import {sanitizeHtml} from "@/utils/html-sanitize.js";
 import {formatDetailDate} from "@/utils/day.js";
 import {useSettingStore} from "@/store/setting.js";
 import {userDraftStore} from "@/store/draft.js";
@@ -130,10 +131,10 @@ import dayjs from "dayjs";
 import {useI18n} from "vue-i18n";
 import {ElMessageBox} from "element-plus";
 import {getSendLimitViolation, SEND_LIMITS} from "@/layout/write/send-limits.js";
-import {saveDraft} from "@/db/draft-repository.js";
+import {deleteDraftRevision, saveDraft} from "@/db/draft-repository.js";
 import {registerSessionResetter, getSessionGeneration} from '@/session/auth-session.js'
 import {hasDraftContent, settleDraftClose} from '@/layout/write/close-state.js'
-import {stageProgrammaticWriterContent} from '@/layout/write/content-state.js'
+import {escapeQuotedText, stageProgrammaticWriterContent} from '@/layout/write/content-state.js'
 import {forwardSubject} from '@/layout/write/subject.js'
 
 defineExpose({
@@ -141,7 +142,7 @@ defineExpose({
   openReply,
   openForward,
   openDraft,
-  hasUnsavedContent: () => show.value && hasDraftContent(form)
+  hasUnsavedContent
 })
 
 const {t} = useI18n()
@@ -157,12 +158,16 @@ const writerRoot = ref(null)
 // v-show 隐藏不会触发 focusout：焦点留在工具栏按钮上时，TinyMCE 的提示气泡会一直显示在页面上
 watch(show, visible => {
   if (!visible && writerRoot.value?.contains(document.activeElement)) document.activeElement.blur()
+  if (visible) window.addEventListener('beforeunload', confirmUnload)
+  else window.removeEventListener('beforeunload', confirmUnload)
 })
 const percent = ref(0)
 let percentMessage = null
 const sending = ref(false)
+const readingFiles = ref(false)
 const showCloseDialog = ref(false)
 const savingDraft = ref(false)
+const busy = computed(() => sending.value || savingDraft.value || readingFiles.value)
 const draftSaveError = ref(false)
 const keepEditingButton = ref(null)
 let writerEpoch = 0
@@ -171,12 +176,7 @@ const contactsTabRef = ref({})
 const showContacts = ref(false)
 const mySelect = ref()
 let selectStatus = false
-const backReply = reactive({
-  receiveEmail: [],
-  subject: '',
-  content: '',
-  sendType: ''
-})
+let draftRevision = 0
 const form = reactive({
   sendEmail: '',
   receiveEmail: [],
@@ -195,8 +195,20 @@ function flushEditorContent() {
   return editor.value?.flushContentSync?.({force: true}) || null
 }
 
+function hasUnsavedContent() {
+  return show.value && (busy.value || editor.value?.hasPendingContent?.() || hasDraftContent(form))
+}
+
+function confirmUnload(event) {
+  if (!hasUnsavedContent()) return
+  event.preventDefault()
+  event.returnValue = true
+}
+
 const unregisterSessionResetter = registerSessionResetter(() => {
   editor.value?.cancelContentSync?.()
+  percentMessage?.close()
+  percent.value = 0
   show.value = false
   sending.value = false
   resetForm()
@@ -358,39 +370,42 @@ function showSendLimitViolation(violation, filename = '') {
 }
 
 function chooseFile() {
+  if (busy.value) return
   const doc = document.createElement("input")
   doc.setAttribute("type", "file")
   doc.multiple = true;
-  const selectionEpoch = writerEpoch
-  const selectionSession = getSessionGeneration()
+  const isCurrent = currentWriterGuard()
   doc.onchange = async (e) => {
-
-    const fileList = e.target.files;
-
-    for (const file of fileList) {
-
-      const size = file.size
-      const filename = file.name
-      const contentType = file.type
-
-      const violation = getSendLimitViolation({attachmentSizes: currentAttachmentSizes(size)})
-      if (violation) {
-        showSendLimitViolation(violation, filename)
-        if (violation.type === 'attachment-size') continue
-        break
+    if (!isCurrent() || busy.value || !show.value || showCloseDialog.value) return
+    readingFiles.value = true
+    try {
+      for (const file of e.target.files || []) {
+        const {size, name: filename, type: contentType} = file
+        const violation = getSendLimitViolation({attachmentSizes: currentAttachmentSizes(size)})
+        if (violation) {
+          showSendLimitViolation(violation, filename)
+          if (violation.type === 'attachment-size') continue
+          break
+        }
+        try {
+          const content = await fileToBase64(file)
+          if (!isCurrent()) return
+          form.attachments.push({content, filename, size, contentType})
+        } catch {
+          if (!isCurrent()) return
+          ElMessage({message: t('ux.attachmentReadFailed', {name: filename}), type: 'error', plain: true})
+        }
       }
-
-      const content = await fileToBase64(file)
-      if (selectionEpoch !== writerEpoch || selectionSession !== getSessionGeneration()) return
-      form.attachments.push({content, filename, size, contentType})
-
+    } finally {
+      if (isCurrent()) readingFiles.value = false
     }
-
   }
   doc.click()
 }
 
 async function sendEmail() {
+
+  if (busy.value || !show.value || showCloseDialog.value) return
 
   flushEditorContent()
 
@@ -445,15 +460,6 @@ async function sendEmail() {
     return
   }
 
-  if (sending.value) {
-    ElMessage({
-      message: t('sendingErrorMsg'),
-      type: 'error',
-      plain: true,
-    })
-    return
-  }
-
   percentMessage = ElMessage({
     message: () => h(sendPercent, {value: percent.value, desc: t('sending')}),
     dangerouslyUseHTMLString: true,
@@ -463,67 +469,76 @@ async function sendEmail() {
   })
 
   const sendSession = getSessionGeneration()
-  const sendEpoch = writerEpoch
-  const isCurrentSend = () => sendSession === getSessionGeneration() && sendEpoch === writerEpoch
+  const isCurrentSend = currentWriterGuard()
   const currentProgress = percentMessage
   sending.value = true
 
   // Keep the editor visible but inert until the request resolves; no fake completion.
 
-  emailSend(form, (e) => {
-    if (isCurrentSend() && e.total > 0) percent.value = Math.round((e.loaded * 98) / e.total)
-  }).then(emailList => {
-    if (!isCurrentSend()) return
-    const email = emailList[0]
-    emailList.forEach(item => {
-      emailStore.sendScroll?.addItem(item)
+  let emailList
+  try {
+    emailList = await emailSend(form, (e) => {
+      if (isCurrentSend() && e.total > 0) percent.value = Math.round((e.loaded * 98) / e.total)
     })
-
-    ElNotification({
-      title: t('sendSuccessMsg'),
-      type: "success",
-      message: h('span', {style: 'color: teal'}, email.subject),
-      position: 'bottom-right'
-    })
-
-    userStore.refreshUserInfo();
-
-    addRecipientRecord();
-
-    if (form.draftId) {
-      form.subject = ''
-      form.content = ''
-      form.receiveEmail = []
-      draftStore.setDraft = {...toRaw(form)}
-    }
-
-    show.value = false
-    resetForm();
-  }).catch((e) => {
+  } catch (e) {
     if (!isCurrentSend()) return
     ElNotification({
       title: t('sendFailMsg'),
-      type: e.code === 403 ? 'warning' : 'error',
-      message: h('span', {style: 'color: teal'}, e.message),
+      type: e?.code === 403 ? 'warning' : 'error',
+      message: h('span', e?.message || t('reqFailErrorMsg')),
       position: 'bottom-right'
     })
-    show.value = true
-    addRecipientRecord();
-  }).finally(() => {
+    return
+  } finally {
     currentProgress?.close()
     if (sendSession === getSessionGeneration()) {
       percent.value = 0
       sending.value = false
     }
+  }
+
+  if (!isCurrentSend()) return
+  const subject = form.subject
+  const recipients = [...form.receiveEmail]
+  if (form.draftId != null) void cleanupSentDraft(form.draftId, draftRevision, sendSession)
+  show.value = false
+  resetForm()
+  ElNotification({
+    title: t('sendSuccessMsg'),
+    type: 'success',
+    message: h('span', subject),
+    position: 'bottom-right'
   })
+  addRecipientRecord(recipients)
+  emailList.forEach(item => emailStore.sendScroll?.addItem(item))
+  userStore.refreshUserInfo()
 }
 
-function addRecipientRecord() {
+// A local storage failure must never be reported as a failed send.
+async function cleanupSentDraft(draftId, revision, generation) {
+  try {
+    const database = await waitForDraftDatabase()
+    if (generation !== getSessionGeneration()) return
+    if (!database) throw new Error('Draft database is unavailable')
+    await deleteDraftRevision(database, draftId, revision)
+    if (generation === getSessionGeneration()) draftStore.refreshList++
+  } catch {
+    if (generation === getSessionGeneration()) ElMessage.warning(t('ux.draftCleanupFailed'))
+  }
+}
+
+function currentWriterGuard() {
+  const generation = getSessionGeneration()
+  const epoch = writerEpoch
+  return () => generation === getSessionGeneration() && epoch === writerEpoch
+}
+
+function addRecipientRecord(recipients) {
   writerStore.sendRecipientRecord = writerStore.sendRecipientRecord.filter(
-      email => !form.receiveEmail.includes(email)
+      email => !recipients.includes(email)
   );
 
-  writerStore.sendRecipientRecord.unshift(...form.receiveEmail);
+  writerStore.sendRecipientRecord.unshift(...recipients);
   writerStore.sendRecipientRecord = writerStore.sendRecipientRecord.slice(0, 500);
 }
 
@@ -542,10 +557,9 @@ function resetForm() {
   form.sendType = ''
   form.emailId = 0
   form.draftId = null
-  backReply.content = ''
-  backReply.subject = ''
-  backReply.receiveEmail = []
-  backReply.sendType = ''
+  draftRevision = 0
+  readingFiles.value = false
+  defValue.value = ''
   editor.value?.clearEditor?.()
 }
 
@@ -559,90 +573,56 @@ function focusChange() {
 }
 
 function openForward(email) {
-  if (sending.value || savingDraft.value) return
+  if (busy.value || show.value) return
   resetForm();
-
-  email.subject = email.subject || ''
-
   form.subject = forwardSubject(email.subject)
   form.sendType = 'forward'
-
-  defValue.value = ''
-
-  setTimeout(() => {
-    stageProgrammaticWriterContent({form, defaultValue: defValue}, {
-      content: `
-        ${formatImage(email.content) || `<pre style="font-family: inherit;word-break: break-word;white-space: pre-wrap;margin: 0">${email.text}</pre>`}
-      `,
-      text: email.text || ''
-    })
-    open()
-
-    nextTick(() => {
-      backReply.content = editor.value?.getContent?.() || ''
-      backReply.subject = form.subject
-      backReply.receiveEmail = form.receiveEmail
-      backReply.sendType = form.sendType
-    })
-
-  });
+  stageProgrammaticWriterContent({form, defaultValue: defValue}, {
+    content: quotedBody(email),
+    text: email.text || ''
+  })
+  open()
 }
 
 function openReply(email) {
-  if (sending.value || savingDraft.value) return
-
+  if (busy.value || show.value) return
   resetForm();
-
-  email.subject = email.subject || ''
+  const subject = email.subject || ''
 
   form.receiveEmail.push(email.sendEmail)
   form.subject = (
-      email.subject.startsWith('Re:') ||
-      email.subject.startsWith('Re：') ||
-      email.subject.startsWith('回复：') ||
-      email.subject.startsWith('回复:') ||
-      email.subject.startsWith('回覆：') ||
-      email.subject.startsWith('回覆:')) ? email.subject : 'Re: ' + email.subject
+      subject.startsWith('Re:') ||
+      subject.startsWith('Re：') ||
+      subject.startsWith('回复：') ||
+      subject.startsWith('回复:') ||
+      subject.startsWith('回覆：') ||
+      subject.startsWith('回覆:')) ? subject : 'Re: ' + subject
   form.sendType = 'reply'
   form.emailId = email.emailId
 
-  defValue.value = ''
-
-  setTimeout(() => {
-    stageProgrammaticWriterContent({form, defaultValue: defValue}, {
-      content: `
+  stageProgrammaticWriterContent({form, defaultValue: defValue}, {
+    content: `
       <div></div>
       <div>
       <br>
-          ${formatDetailDate(email.createTime)} ${email.name} &lt${email.sendEmail}&gt ${t('wrote')}:
+          ${formatDetailDate(email.createTime)} ${escapeQuotedText(email.name)} &lt;${escapeQuotedText(email.sendEmail)}&gt; ${t('wrote')}:
       </div>
       <blockquote class="mceNonEditable" style="margin: 0 0 0 0.8ex;border-left: 1px solid rgb(204,204,204);padding-left: 1ex;">
-        <articl>
-            ${formatImage(email.content) || `<pre style="font-family: inherit;word-break: break-word;white-space: pre-wrap;margin: 0">${email.text}</pre>`}
-        </article>
+        <article>${quotedBody(email)}</article>
       </blockquote>`,
-      text: email.text || ''
-    })
-    open()
-
-    nextTick(() => {
-      backReply.content = editor.value?.getContent?.() || ''
-      backReply.subject = form.subject
-      backReply.receiveEmail = form.receiveEmail
-      backReply.sendType = form.sendType
-    })
+    text: email.text || ''
   })
-
+  open()
 }
 
-function formatImage(content) {
-  content = content || '';
+function quotedBody({content, text}) {
   const domain = settingStore.settings.r2Domain;
-  return content.replace(/{{domain}}/g, toOssDomain(domain) + '/');
+  const html = content && sanitizeHtml(content.replace(/{{domain}}/g, toOssDomain(domain) + '/'))
+  return html || `<pre style="font-family: inherit;word-break: break-word;white-space: pre-wrap;margin: 0">${escapeQuotedText(text)}</pre>`
 }
 
 function open() {
-  if (sending.value || savingDraft.value) return
+  if (busy.value || show.value) return
   if (!accountStore.currentAccount.email) {
     form.sendEmail = userStore.user.email;
     form.accountId = userStore.user.account.accountId;
@@ -657,11 +637,16 @@ function open() {
 }
 
 function openDraft(draft) {
-  if (sending.value || savingDraft.value) return
-  editor.value?.cancelContentSync?.()
-  Object.assign(form, {...draft})
-  defValue.value = ''
-  setTimeout(() => defValue.value = form.content)
+  if (busy.value || show.value) return
+  resetForm()
+  const {revision = 0, ...fields} = draft
+  draftRevision = revision
+  Object.assign(form, {
+    ...fields,
+    receiveEmail: [...(draft.receiveEmail || [])],
+    attachments: (draft.attachments || []).map(item => ({...item}))
+  })
+  stageProgrammaticWriterContent({form, defaultValue: defValue}, draft)
   show.value = true;
   editor.value?.focus?.()
 }
@@ -678,13 +663,15 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  writerEpoch++
+  window.removeEventListener('beforeunload', confirmUnload)
   window.removeEventListener('keydown', handleKeyDown);
   editor.value?.cancelContentSync?.()
   unregisterSessionResetter()
 });
 
 function close() {
-  if (!show.value || sending.value || savingDraft.value || showCloseDialog.value) return
+  if (!show.value || busy.value || showCloseDialog.value) return
   flushEditorContent()
   if (selectStatus) openSelect()
   if (!hasDraftContent(form) && form.draftId == null) {
@@ -710,9 +697,7 @@ async function resolveClose(action) {
     showCloseDialog.value = false
     return
   }
-  const generation = getSessionGeneration()
-  const epoch = writerEpoch
-  const isCurrent = () => generation === getSessionGeneration() && epoch === writerEpoch
+  const isCurrent = currentWriterGuard()
   savingDraft.value = action === 'save'
   draftSaveError.value = false
   try {
@@ -723,6 +708,7 @@ async function resolveClose(action) {
         flushEditorContent()
         const formData = {
           ...toRaw(form),
+          revision: draftRevision,
           receiveEmail: [...form.receiveEmail],
           attachments: form.attachments.map(item => ({...toRaw(item)})),
           createTime: dayjs().utc().format('YYYY-MM-DD HH:mm:ss')
@@ -969,4 +955,5 @@ async function resolveClose(action) {
 }
 .close-writer { display: grid; place-items: center; width: 40px; height: 40px; flex-shrink: 0; border-radius: var(--radius-md); color: var(--regular-text-color); cursor: pointer; }
 .close-writer:hover { background: var(--light-fill); color: var(--el-color-primary); }
+.close-writer:disabled, .icon-button:disabled { opacity: .55; cursor: wait; }
 </style>

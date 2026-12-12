@@ -1,6 +1,7 @@
 export async function saveDraft(database, draftInput) {
   const {
     draftId = null,
+    revision = 0,
     attachments = [],
     ...draft
   } = draftInput
@@ -9,24 +10,36 @@ export async function saveDraft(database, draftInput) {
     || (Array.isArray(draft.receiveEmail) && draft.receiveEmail.length > 0)
   if (!meaningful) {
     if (draftId !== null && draftId !== undefined) {
-      await deleteDrafts(database, [draftId])
+      await deleteDraftRevision(database, draftId, revision)
     }
     return null
   }
 
   return database.transaction('rw', database.draft, database.att, async () => {
     if (draftId !== null && draftId !== undefined) {
-      const updated = await database.draft.update(draftId, draft)
-      if (updated !== 1) {
-        throw new Error('draft no longer exists')
+      const existing = await database.draft.get(draftId)
+      if (!existing) throw new Error('draft no longer exists')
+      if ((existing.revision ?? 0) === revision) {
+        await database.draft.update(draftId, {...draft, revision: revision + 1})
+        await database.att.put({ draftId, attachments })
+        return draftId
       }
-      await database.att.put({ draftId, attachments })
-      return draftId
+      // Another tab saved first. Keep both copies instead of overwriting its edits.
     }
 
-    const newDraftId = await database.draft.add(draft)
+    const newDraftId = await database.draft.add({...draft, revision: 1})
     await database.att.put({ draftId: newDraftId, attachments })
     return newDraftId
+  })
+}
+
+export async function deleteDraftRevision(database, draftId, revision = 0) {
+  return database.transaction('rw', database.draft, database.att, async () => {
+    const existing = await database.draft.get(draftId)
+    if (existing && (existing.revision ?? 0) !== revision) return false
+    await database.draft.delete(draftId)
+    await database.att.delete(draftId)
+    return true
   })
 }
 

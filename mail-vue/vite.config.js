@@ -36,28 +36,13 @@ function cleanExternalOutDir(outDir) {
         apply: 'build',
         enforce: 'pre',
         configResolved(config) {
-            // Vite does not empty output directories outside the project root.
-            // Release assets are disposable and must not accumulate stale hashes.
-            removeTree(config.build.outDir || outDir);
+            const target = path.resolve(config.build.outDir || outDir);
+            if (path.basename(target) !== 'dist' || (fs.existsSync(target) && fs.lstatSync(target).isSymbolicLink())) {
+                throw new Error(`Refusing to clean unexpected release output: ${target}`);
+            }
+            // emptyOutDir cleans stale hashes without deleting the directory watched by Wrangler.
         }
     };
-}
-
-function removeTree(target, root = target) {
-    if (target === root && path.basename(target) !== 'dist') {
-        throw new Error(`Refusing to clean unexpected release output: ${target}`);
-    }
-    if (!fs.existsSync(target)) return;
-    for (const entry of fs.readdirSync(target)) {
-        const child = path.join(target, entry);
-        const stat = fs.lstatSync(child);
-        if (stat.isDirectory() && !stat.isSymbolicLink()) {
-            removeTree(child, root);
-        } else {
-            fs.unlinkSync(child);
-        }
-    }
-    fs.rmdirSync(target);
 }
 
 export default defineConfig(({mode}) => {

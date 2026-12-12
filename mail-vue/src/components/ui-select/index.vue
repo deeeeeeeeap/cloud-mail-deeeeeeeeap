@@ -20,6 +20,7 @@
 <script setup>
 import {computed} from 'vue'
 import {ElSelect, ElOption} from 'element-plus'
+import 'element-plus/es/components/select/style/css.mjs'
 import SelectorIcon from './selector-icon.vue'
 import {normalizeSelectOptions, selectedOptionLabel} from './options.js'
 

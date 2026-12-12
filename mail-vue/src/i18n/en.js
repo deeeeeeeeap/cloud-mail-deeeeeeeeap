@@ -1,5 +1,15 @@
 const en = {
     ux: {
+        "noMatchingMail": "No matching messages",
+        "clearFilters": "Clear filters",
+        "selectionCount": "{count} selected",
+        "inboxSearch": "Search subject, sender or address",
+        "sentSearch": "Search subject or recipient",
+        "unreadOnly": "Unread only",
+        "hasAttachment": "Has attachments",
+        "attachmentReadFailed": "Could not read {name}. Select the file again.",
+        "draftCleanupFailed": "Sent, but the local draft could not be removed. Check Drafts.",
+        "messageLoadFailed": "Could not load this message",
         "searchAction": "Search",
         "codeSearch": "Search service, subject or recipient",
         "codeWindow": "Received",

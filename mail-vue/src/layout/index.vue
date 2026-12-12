@@ -5,11 +5,11 @@
         class="aside"
         @keydown.esc="closeNavigation"
         :inert="!uiStore.asideShow"
-        :class="uiStore.asideShow ? 'aside-show' : 'el-aside-hide'">
+        :class="{ 'is-collapsed': !uiStore.asideShow }">
       <Aside />
     </el-aside>
-    <div
-        :class="(uiStore.asideShow && isMobile)? 'overlay-show':'overlay-hide'"
+    <div class="navigation-overlay"
+        :class="{ 'is-open': uiStore.asideShow && isMobile }"
         @click="closeNavigation"
     ></div>
     <el-container class="main-container" :inert="isMobile && uiStore.asideShow">
@@ -98,36 +98,27 @@ onBeforeUnmount(() => {
 </script>
 
 <style lang="scss" scoped>
-.el-aside-hide {
-  position: fixed;
-  left: 0;
-  height: 100%;
-  z-index: 100;
-  transform: translateX(-100%);
-  transition: transform var(--transition-base);
-}
-
-.aside-show {
-  transform: translateX(0);
-  transition: transform var(--transition-base);
+.el-aside {
+  --rail-width: 216px;
+  width: var(--rail-width);
+  flex: 0 0 var(--rail-width);
   z-index: 101;
+  background: var(--aside-background);
+  // Keep the rail full-sized while the same flex layout moves both edges.
+  transition: margin-left var(--panel-slide);
+  &.is-collapsed { margin-left: calc(-1 * var(--rail-width)); }
   @media (max-width: 1024px) {
     position: fixed;
-    top: 0;
-    left: 0;
-    z-index: 101;
-    height: 100%;
-    background: var(--aside-background);
+    inset: 0 auto 0 0;
+    transition: transform var(--panel-slide);
+    &.is-collapsed {
+      margin-left: 0;
+      transform: translateX(-100%);
+    }
   }
 }
 
-.el-aside {
-  width: auto;
-  transition: transform var(--transition-base);
-}
-
 .layout {
-  padding: 10px 10px 10px 0;
   background: var(--aside-background);
   height: 100%;
   position: fixed;
@@ -135,7 +126,6 @@ onBeforeUnmount(() => {
   top: 0;
   left: 0;
   overflow: hidden;
-  @media (max-width: 1024px) { padding: 0; }
 }
 
 .main-container {
@@ -145,9 +135,6 @@ onBeforeUnmount(() => {
   overflow-y: auto;
   overflow-x: hidden;
   -webkit-overflow-scrolling: touch;
-  border-radius: 18px;
-  box-shadow: 0 8px 32px rgb(9 20 39 / 10%);
-  @media (max-width: 1024px) { border-radius: 0; box-shadow: none; }
 }
 
 .el-main {
@@ -160,23 +147,17 @@ onBeforeUnmount(() => {
   --el-header-height: var(--header-height);
   background: var(--el-bg-color);
   border-bottom: solid 1px var(--el-border-color-light);
-  padding: 0 0 0 0;
+  padding: 0;
 }
 
-.overlay-show {
+.navigation-overlay {
   position: fixed;
-  top: 0;
-  left: 0;
-  width: 100vw;
-  height: 100vh;
+  inset: 0;
   background: rgb(13 25 46 / 42%);
-  z-index: 99;
-  transition: opacity var(--transition-base);
-}
-
-.overlay-hide {
-  display: flex;
+  z-index: 100;
   pointer-events: none;
   opacity: 0;
+  transition: opacity var(--panel-slide);
+  &.is-open { pointer-events: auto; opacity: 1; }
 }
 </style>

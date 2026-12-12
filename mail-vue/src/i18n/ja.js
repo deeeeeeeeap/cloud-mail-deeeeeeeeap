@@ -1,5 +1,15 @@
 const ja = {
     ux: {
+        "noMatchingMail": "条件に一致するメールがありません",
+        "clearFilters": "絞り込みを解除",
+        "selectionCount": "{count} 件選択中",
+        "inboxSearch": "件名、差出人、アドレスを検索",
+        "sentSearch": "件名、宛先を検索",
+        "unreadOnly": "未読のみ",
+        "hasAttachment": "添付ファイルあり",
+        "attachmentReadFailed": "添付ファイル {name} を読み込めません。選択し直してください。",
+        "draftCleanupFailed": "送信済みですが、端末の下書きを削除できませんでした。下書きを確認してください。",
+        "messageLoadFailed": "メールを読み込めませんでした",
         "searchAction": "検索",
         "codeSearch": "サービス、件名、宛先を検索",
         "codeWindow": "受信時刻",

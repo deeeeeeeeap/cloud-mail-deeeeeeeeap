@@ -8,7 +8,7 @@
         <div class="letter-seal"><Icon icon="cloud-mail:send" width="28" height="28"/></div>
       </div>
       <div class="container">
-        <span class="form-title">{{ settingStore.settings.title }}</span>
+        <h1 class="form-title"><Icon icon="cloud-mail:mail" width="30" height="30" aria-hidden="true"/>{{ settingStore.settings.title }}</h1>
         <span class="form-desc" v-if="show === 'login'">{{ $t('loginTitle') }}</span>
         <span class="form-desc" v-else>{{ $t('regTitle') }}</span>
         <div v-if="pendingLogin" role="status" aria-live="polite">
@@ -16,34 +16,34 @@
           <el-button class="btn" type="primary" :loading="loginLoading" @click="retryLogin">{{ $t('retry') }}</el-button>
           <el-button class="btn" :disabled="loginLoading" @click="cancelLogin">{{ $t('cancel') }}</el-button>
         </div>
-        <div v-show="!pendingLogin && show === 'login'">
+        <form v-show="!pendingLogin && show === 'login'" @submit.prevent="submit">
           <el-input :class="{'mail-address-field': !hideLoginDomain}" v-model="form.email"
-                    type="text" :placeholder="$t('emailAccount')" autocomplete="off">
+                    type="text" name="username" :aria-label="$t('emailAccount')" :placeholder="$t('emailAccount')" autocapitalize="none" autocomplete="username" spellcheck="false">
             <template #append v-if="!hideLoginDomain">
               <UiSelect v-if="show === 'login'" v-model="suffix" :options="domainList"
                 :placeholder="$t('select')" :aria-label="$t('domain')"/>
             </template>
           </el-input>
-          <el-input v-model="form.password" :placeholder="$t('password')" type="password" autocomplete="off">
+          <el-input v-model="form.password" :placeholder="$t('password')" :aria-label="$t('password')" name="password" type="password" autocomplete="current-password" show-password>
           </el-input>
-          <el-button class="btn" type="primary" @click="submit" :loading="loginLoading"
+          <el-button class="btn" type="primary" native-type="submit" :loading="loginLoading"
           >{{ $t('loginBtn') }}
           </el-button>
           <el-button class="btn" v-if="settingStore.settings.linuxdoSwitch"  style="margin-top: 10px"  @click="linuxDoLogin">
             <el-avatar src="/image/linuxdo.webp" :size="18" style="margin-right: 10px" />LinuxDo
           </el-button>
-        </div>
-        <div v-show="!pendingLogin && show !== 'login'">
+        </form>
+        <form v-show="!pendingLogin && show !== 'login'" @submit.prevent="submitRegister">
           <el-input :class="{'mail-address-field': !hideLoginDomain}" v-model="registerForm.email" type="text" :placeholder="$t('emailAccount')"
-                    autocomplete="off">
+                    :aria-label="$t('emailAccount')" autocapitalize="none" autocomplete="username" spellcheck="false">
             <template #append v-if="!hideLoginDomain">
               <UiSelect v-if="show !== 'login'" v-model="suffix" :options="domainList"
                 :placeholder="$t('select')" :aria-label="$t('domain')"/>
             </template>
           </el-input>
-          <el-input v-model="registerForm.password" :placeholder="$t('password')" type="password" autocomplete="off"/>
-          <el-input v-model="registerForm.confirmPassword" :placeholder="$t('confirmPwd')" type="password"
-                    autocomplete="off"/>
+          <el-input v-model="registerForm.password" :placeholder="$t('password')" :aria-label="$t('password')" type="password" autocomplete="new-password" show-password/>
+          <el-input v-model="registerForm.confirmPassword" :placeholder="$t('confirmPwd')" :aria-label="$t('confirmPwd')" type="password"
+                    autocomplete="new-password" show-password/>
           <el-input v-if="settingStore.settings.regKey === 0" v-model="registerForm.code" :placeholder="$t('regKey')"
                     type="text" autocomplete="off"/>
           <el-input v-if="settingStore.settings.regKey === 2" v-model="registerForm.code"
@@ -57,13 +57,13 @@
           >
             <span style="font-size: 12px;color: #F56C6C" v-if="botJsError">{{ $t('verifyModuleFailed') }}</span>
           </div>
-          <el-button class="btn" style="margin: 0" type="primary" @click="submitRegister" :loading="registerLoading"
+          <el-button class="btn" style="margin: 0" type="primary" native-type="submit" :loading="registerLoading"
           >{{ $t('regBtn') }}
           </el-button>
           <el-button v-if="settingStore.settings.linuxdoSwitch" class="btn" style="margin-top: 10px"  @click="linuxDoLogin">
             <el-avatar src="/image/linuxdo.webp" :size="18" style="margin-right: 10px" />LinuxDo
           </el-button>
-        </div>
+        </form>
         <template v-if="!pendingLogin && settingStore.settings.register === 0">
           <button type="button" class="switch" @click="show = 'register'" v-if="show === 'login'">{{ $t('noAccount') }}
             <span>{{ $t('regSwitch') }}</span>
@@ -205,6 +205,7 @@ async function renderTurnstile() {
 }
 
 const loginOpacity = computed(() => {
+  if (!settingStore.settings.background) return 'var(--el-bg-color)'
   const opacity = settingStore.settings.loginOpacity
   return uiStore.dark ? `rgba(0, 0, 0, ${opacity})` : `rgba(255, 255, 255, ${opacity})`
 })
@@ -269,7 +270,8 @@ onUnmounted(() => {
 
 
 const getFullEmail = (email) => {
-  return hideLoginDomain.value ? email : email + suffix.value
+  const value = email.trim()
+  return hideLoginDomain.value || value.includes('@') ? value : value + suffix.value
 }
 
 const getEmailName = (email) => {
@@ -394,6 +396,7 @@ function bind() {
 }
 
 const submit = () => {
+  if (loginLoading.value || pendingLogin.value) return
 
   if (!form.email) {
     ElMessage({
@@ -516,6 +519,7 @@ function refreshWebsiteConfig() {
 
 
 function submitRegister() {
+  if (registerLoading.value || pendingLogin.value) return
 
   if (!registerForm.email) {
     ElMessage({
@@ -695,8 +699,8 @@ function submitRegister() {
   flex-direction: column;
   width: min(420px, 100%);
   border: 1px solid var(--el-border-color-light);
-  border-radius: 24px;
-  box-shadow: 0 24px 80px rgb(9 20 39 / 18%);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 12px 40px rgb(9 32 39 / 7%);
   flex-shrink: 0;
   @media (max-width: 767px) { padding: 28px 24px; }
 
@@ -717,6 +721,11 @@ function submitRegister() {
   }
 
   .form-title {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    overflow-wrap: anywhere;
+    svg { flex-shrink: 0; color: var(--el-color-primary); }
     font-weight: bold;
     font-size: 26px;
     letter-spacing: 0;
@@ -825,21 +834,9 @@ function submitRegister() {
 #login-box {
   position: relative;
   isolation: isolate;
-  background: #142b45;
+  background: var(--extra-light-fill);
   min-height: 100%;
   overflow-x: hidden;
-}
-
-#login-box:not(.has-custom-background)::before {
-  content: '';
-  position: fixed;
-  inset: 0;
-  z-index: 0;
-  pointer-events: none;
-  background:
-    linear-gradient(118deg, rgb(93 190 193 / 20%), transparent 38%),
-    linear-gradient(300deg, rgb(229 183 113 / 14%), transparent 34%),
-    #142b45;
 }
 
 .login-art {
@@ -852,22 +849,22 @@ function submitRegister() {
 }
 .letter-sheet {
   position: absolute; left: 30px; top: 0; width: 270px; height: 240px;
-  padding: 32px; border-radius: 14px; background: #eef3ff;
+  padding: 32px; border-radius: 14px; background: #fff;
   box-shadow: 0 8px 40px rgb(5 15 33 / 16%);
-  span { display: block; height: 6px; background: #c6d4e9; border-radius: 3px; margin-bottom: 14px; }
+  span { display: block; height: 6px; background: #d3def0; border-radius: 3px; margin-bottom: 14px; }
   span:nth-child(2) { width: 75%; }
   span:nth-child(3) { width: 48%; }
   svg { position: absolute; right: 28px; top: 140px; color: #758dcc; }
 }
 .letter-envelope {
   position: absolute; inset: 110px 0 0; border-radius: 8px 8px 18px 18px;
-  background: #adc7ef; box-shadow: 0 24px 60px rgb(5 15 33 / 22%);
-  &::before { content: ''; position: absolute; inset: 0; background: #c7dcfb; clip-path: polygon(0 0, 50% 56%, 100% 0, 100% 100%, 0 100%); border-radius: inherit; }
-  &::after { content: ''; position: absolute; inset: 0; background: #d7e6fc; clip-path: polygon(0 100%, 50% 44%, 100% 100%); border-radius: inherit; }
+  background: #354da0; box-shadow: 0 18px 38px rgb(28 55 100 / 14%);
+  &::before { content: ''; position: absolute; inset: 0; background: #5374c6; clip-path: polygon(0 0, 50% 56%, 100% 0, 100% 100%, 0 100%); border-radius: inherit; }
+  &::after { content: ''; position: absolute; inset: 0; background: #7191da; clip-path: polygon(0 100%, 50% 44%, 100% 100%); border-radius: inherit; }
 }
 .letter-seal {
   position: absolute; display: grid; place-items: center; width: 60px; height: 60px;
-  right: -18px; bottom: 38px; border-radius: 18px; background: #6ea995; color: white;
+  right: -18px; bottom: 38px; border-radius: 14px; background: #ffce7c; color: #583d14;
   transform: rotate(16deg); box-shadow: 0 8px 20px rgb(5 15 33 / 15%);
 }
 

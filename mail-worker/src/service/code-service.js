@@ -8,7 +8,7 @@ dayjs.extend(utc);
 
 function normalizePageSize(size) {
 	const pageSize = Number(size);
-	if (!Number.isFinite(pageSize) || pageSize <= 0) {
+	if (!Number.isSafeInteger(pageSize) || pageSize <= 0) {
 		return 30;
 	}
 	return Math.min(pageSize, 50);
@@ -16,10 +16,10 @@ function normalizePageSize(size) {
 
 function normalizeCursor(emailId, timeSort) {
 	const cursor = Number(emailId);
-	if (Number.isFinite(cursor) && cursor > 0) {
+	if (Number.isSafeInteger(cursor) && cursor > 0) {
 		return cursor;
 	}
-	return timeSort ? 0 : 9999999999;
+	return timeSort ? 0 : Number.MAX_SAFE_INTEGER;
 }
 
 function likeValue(value) {
@@ -28,6 +28,18 @@ function likeValue(value) {
 
 function normalizeStale(stale) {
 	return ['fresh', 'stale', 'all'].includes(stale) ? stale : 'fresh';
+}
+
+// The subject stays on screen when the local timer clears the number. Keep the
+// code in a single, expiring field, including grouped and full-width digits.
+function redactCode(value, code) {
+	if (!value || !code) return value;
+	const token = String(code).normalize('NFKC').replace(/[\s\u2010-\u2014\u2212-]/g, '');
+	if (!/^[a-z0-9]{4,8}$/i.test(token)) return '';
+	const pattern = new RegExp([...token].join('[\\s\\u2010-\\u2014\\u2212-]*'), 'gi');
+	const normalized = value.normalize('NFKC');
+	const masked = normalized.replace(pattern, '******');
+	return masked === normalized ? value : masked;
 }
 
 function mapCodeRow(row) {
@@ -39,6 +51,7 @@ function mapCodeRow(row) {
 	return {
 		...row,
 		code: isStale ? '' : row.code,
+		subject: redactCode(row.subject, row.code),
 		codeHidden: isStale,
 		isStale,
 		ageMinutes: ageMs === null ? null : Math.floor(ageMs / 60000),
@@ -112,6 +125,15 @@ function buildConditions(params, options = {}) {
 		conditions.push(`datetime(e.create_time) <= datetime('now', '-${CODE_STALE_MINUTES} minutes')`);
 	}
 
+	// Account deletion is soft: the mail itself may still have is_del = 0.
+	if (options.userId != null) {
+		conditions.push(`EXISTS (
+			SELECT 1 FROM account a
+			WHERE a.account_id = e.account_id AND a.user_id = e.user_id AND a.is_del = ?
+		)`);
+		binds.push(isDel.NORMAL);
+	}
+
 	return {
 		sql: conditions.join(' AND '),
 		binds,
@@ -121,18 +143,20 @@ function buildConditions(params, options = {}) {
 
 const codeService = {
 	async list(c, params = {}, userId) {
+		if (userId == null) return { list: [], hasMore: false };
 		const size = normalizePageSize(params.size);
 		const conditions = buildConditions(params, { userId });
+		const idsOnly = params.idsOnly === '1' || params.idsOnly === 1;
 
 		const result = await c.env.db.prepare(`
-			SELECT
+			SELECT ${idsOnly ? 'e.email_id AS emailId' : `
 				e.email_id AS emailId,
 				e.code AS code,
 				e.subject AS subject,
 				e.name AS name,
 				e.send_email AS sendEmail,
 				e.to_email AS toEmail,
-				e.create_time AS createTime
+				e.create_time AS createTime`}
 			FROM email e
 			WHERE ${conditions.sql}
 			ORDER BY e.email_id ${conditions.order}
@@ -144,7 +168,7 @@ const codeService = {
 		list = hasMore ? list.slice(0, size) : list;
 
 		return {
-			list: list.map(mapCodeRow),
+			list: idsOnly ? list : list.map(mapCodeRow),
 			hasMore
 		};
 	},

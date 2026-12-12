@@ -3,6 +3,7 @@ import test from 'node:test'
 import {
   cleanupOrphanDraftAttachments,
   clearAllDrafts,
+  deleteDraftRevision,
   deleteDrafts,
   getDraftAttachments,
   getDraftForEditing,
@@ -322,4 +323,32 @@ test('a message containing only attachments is saved and can be reopened intact'
   assert.notEqual(id, null)
   const draft = await getDraftForEditing(db, id)
   assert.deepEqual(draft.attachments, attachments)
+})
+
+test('sending a draft clears its matching revision and attachments atomically', async () => {
+  const db = createMemoryDraftDb()
+  const id = await saveDraft(db, {subject: 'send', attachments: [{filename: 'a.pdf'}]})
+  const opened = await getDraftForEditing(db, id)
+  db.failOn = 'att.delete'
+  await assert.rejects(deleteDraftRevision(db, id, opened.revision), /att\.delete failure/)
+  assert.deepEqual(await getDraftForEditing(db, id), opened)
+  db.failOn = null
+  assert.equal(await deleteDraftRevision(db, id, opened.revision), true)
+  assert.equal(await getDraftForEditing(db, id), null)
+  assert.equal(db.state.att.has(id), false)
+})
+
+test('a stale tab cannot overwrite or remove edits saved since a legacy draft was opened', async () => {
+  const db = createMemoryDraftDb()
+  db.state.draft.set(1, {draftId: 1, subject: 'original'})
+  db.state.nextDraftId = 2
+  const draft = await getDraftForEditing(db, 1)
+  await saveDraft(db, {...draft, subject: 'newer', attachments: [{filename: 'newer.pdf'}]})
+  assert.equal(await deleteDraftRevision(db, 1, draft.revision), false)
+  const copy = await saveDraft(db, {...draft, subject: 'parallel edit'})
+  assert.notEqual(copy, 1)
+  assert.equal((await getDraftForEditing(db, copy)).subject, 'parallel edit')
+  const newer = await getDraftForEditing(db, 1)
+  assert.equal(newer.subject, 'newer')
+  assert.equal(newer.attachments[0].filename, 'newer.pdf')
 })

@@ -237,7 +237,53 @@ function normalizePageSize(size) {
 	if (!Number.isFinite(pageSize) || pageSize <= 0) {
 		return 50;
 	}
-	return Math.min(pageSize, 50);
+	return Math.min(Math.max(1, Math.floor(pageSize)), 50);
+}
+
+function mailboxFilters(params, type) {
+	const filters = [];
+	const query = String(params.q ?? '').trim();
+	if (query.length > 120) throw new BizError(t('searchTermTooLong'), 400);
+	if (query) {
+		// Literal substring matching keeps '%' and '_' searchable and avoids D1's LIKE byte limit.
+		const contains = column => sql`instr(lower(${column}), lower(${query})) > 0`;
+		const fields = [email.subject, email.name, email.sendEmail, email.toEmail];
+		const matches = fields.map(contains);
+		if (Number(type) === emailConst.type.SEND) {
+			for (const column of [email.recipient, email.cc, email.bcc]) {
+				matches.push(sql`EXISTS (
+					SELECT 1 FROM json_each(CASE WHEN json_valid(${column}) THEN ${column} ELSE '[]' END) r
+					WHERE CASE WHEN r.type = 'object'
+						THEN instr(lower(r.value ->> 'address'), lower(${query})) > 0
+						  OR instr(lower(r.value ->> 'name'), lower(${query})) > 0
+						ELSE instr(lower(r.value), lower(${query})) > 0 END
+				)`);
+			}
+		}
+		filters.push(or(...matches));
+	}
+	if (toBoolFlag(params.unreadOnly) && Number(type) === emailConst.type.RECEIVE) {
+		filters.push(eq(email.unread, emailConst.unread.UNREAD));
+	}
+	if (toBoolFlag(params.hasAttachment)) {
+		filters.push(sql`${email.status} NOT IN (${emailConst.status.SAVING}, ${emailConst.status.FAILED}) AND EXISTS (
+			SELECT 1 FROM attachments a
+			WHERE a.email_id = ${email.emailId}
+			  AND a.type = ${attConst.type.ATT} AND a.status = ${attConst.status.READY}
+		)`);
+	}
+	return and(...filters);
+}
+
+function mailboxScope(userId, accountId, allReceive, type) {
+	return and(
+		allReceive ? undefined : eq(email.accountId, accountId),
+		eq(email.userId, userId),
+		eq(email.type, type),
+		eq(email.isDel, isDel.NORMAL),
+		eq(account.userId, userId),
+		eq(account.isDel, isDel.NORMAL)
+	);
 }
 
 function previewText(row) {
@@ -296,9 +342,12 @@ const emailService = {
 
 		if (isNaN(allReceive)) {
 			let accountRow = await accountService.selectById(c, accountId);
+			if (!accountRow || accountRow.userId !== userId) throw new BizError(t('noUserAccount'), 403);
 			allReceive = accountRow.allReceive;
 		}
 
+		const scope = mailboxScope(userId, accountId, allReceive, type);
+		const filters = mailboxFilters(params, type);
 		const query = orm(c)
 			.select({
 				...(lite ? emailListSelect : email),
@@ -317,12 +366,8 @@ const emailService = {
 			)
 			.where(
 				and(
-					allReceive ? eq(1,1) : eq(email.accountId, accountId),
-					eq(email.userId, userId),
-					timeSort ? gt(email.emailId, emailId) : lt(email.emailId, emailId),
-					eq(email.type, type),
-					eq(email.isDel, isDel.NORMAL),
-					eq(account.isDel, isDel.NORMAL)
+					scope, filters,
+					timeSort ? gt(email.emailId, emailId) : lt(email.emailId, emailId)
 				)
 			);
 
@@ -333,7 +378,7 @@ const emailService = {
 		}
 
 		let totalQuery = null;
-		if (withTotal && allReceive) {
+		if (withTotal && allReceive && !filters) {
 			// 按账号在覆盖索引上计数再求和，避免逐封邮件回表查账号。
 			// 单表 select 里的列插值不带表名，外层列必须写成 "account"."…"，否则相关条件会变成恒真。
 			totalQuery = orm(c).select({
@@ -354,28 +399,16 @@ const emailService = {
 					account,
 					eq(account.accountId, email.accountId)
 				)
-				.where(
-					and(
-						eq(email.accountId, accountId),
-						eq(email.userId, userId),
-						eq(email.type, type),
-						eq(email.isDel, isDel.NORMAL),
-						eq(account.isDel, isDel.NORMAL)
-				)
-			);
+				.where(and(scope, filters));
 		}
 
+		// The poll cursor tracks all visible mail, even if no row matches the current filters.
 		const latestEmailQuery = withLatest ? orm(c).select({
 			emailId: email.emailId,
 			accountId: email.accountId,
 			userId: email.userId
-		}).from(email).where(
-			and(
-				allReceive ? eq(1,1) : eq(email.accountId, accountId),
-				eq(email.userId, userId),
-				eq(email.type, type),
-				eq(email.isDel, isDel.NORMAL)
-			))
+		}).from(email).innerJoin(account, eq(account.accountId, email.accountId))
+			.where(scope)
 			.orderBy(desc(email.emailId)).limit(1) : null;
 
 		// list/total/latest 合并一次 D1 batch，省 2 个 RTT
@@ -1351,9 +1384,11 @@ const emailService = {
 
 		if (isNaN(allReceive)) {
 			let accountRow = await accountService.selectById(c, accountId);
+			if (!accountRow || accountRow.userId !== userId) throw new BizError(t('noUserAccount'), 403);
 			allReceive = accountRow.allReceive;
 		}
 
+		const nextBatch = toBoolFlag(params.nextBatch);
 		let list = await orm(c).select(lite ? emailListSelect : {...email}).from(email)
 			.leftJoin(
 				account,
@@ -1362,13 +1397,10 @@ const emailService = {
 			.where(
 				and(
 					gt(email.emailId, emailId),
-					eq(email.userId, userId),
-					eq(email.isDel, isDel.NORMAL),
-					eq(account.isDel, isDel.NORMAL),
-					allReceive ? eq(1,1) : eq(email.accountId, accountId),
-					eq(email.type, emailConst.type.RECEIVE)
+					mailboxScope(userId, accountId, allReceive, emailConst.type.RECEIVE),
+					mailboxFilters(params, emailConst.type.RECEIVE)
 				))
-			.orderBy(desc(email.emailId))
+			.orderBy(nextBatch ? asc(email.emailId) : desc(email.emailId))
 			.limit(20);
 
 		await this.emailAddAtt(c, list, { lite });
@@ -1678,7 +1710,7 @@ const emailService = {
 					sql`+${email.type} = ${emailConst.type.RECEIVE}`,
 					ne(email.status, emailConst.status.SAVING)
 				))
-			.orderBy(desc(email.emailId))
+			.orderBy(toBoolFlag(params.nextBatch) ? asc(email.emailId) : desc(email.emailId))
 			.limit(20);
 
 		await this.emailAddAtt(c, list, { lite });

@@ -95,10 +95,17 @@ const EXPECTED_INDEXES = [
 ];
 
 const EXPECTED_UNIQUE_INDEXES = [
+	'idx_oauth_platform_user_unique',
 	'idx_delivery_attempt_key',
 	'idx_delivery_attempt_email',
 	'idx_delivery_attempt_provider_message',
 	'idx_resend_webhook_event_key'
+];
+
+const SEARCH_INDEXES = [
+	'idx_email_search_type_status_id',
+	'idx_email_search_del_id',
+	'idx_email_search_user_id'
 ];
 
 const INDEX_SQL_LIST = [
@@ -162,17 +169,31 @@ function normalizeStaleMinutes(value) {
 	if (!Number.isFinite(minutes) || minutes <= 0) {
 		return CODE_STALE_MINUTES;
 	}
-	return Math.min(Math.floor(minutes), 24 * 60);
+	return Math.max(1, Math.min(Math.floor(minutes), 24 * 60));
 }
 
 function isMissingTable(error, tableName) {
-	return new RegExp(`no such table: ${tableName}`, 'i').test(error?.message || '');
+	return new RegExp(`no such table: ${tableName}\\b`, 'i').test(error?.message || '');
 }
 
 function isMissingColumn(error) {
 	return /no such column:/i.test(error?.message || '');
 }
 
+async function readSchema(db) {
+	const statements = [
+		db.prepare('PRAGMA table_info(email)'),
+		db.prepare('PRAGMA table_info(attachments)'),
+		db.prepare('PRAGMA table_info(delivery_attempt)'),
+		db.prepare('PRAGMA table_info(resend_webhook_event)'),
+		db.prepare('PRAGMA table_info(email_search)'),
+		db.prepare("SELECT name FROM sqlite_master WHERE type = 'index'"),
+		db.prepare('PRAGMA index_list(delivery_attempt)'),
+		db.prepare('PRAGMA index_list(resend_webhook_event)'),
+		db.prepare('PRAGMA index_list(oauth)')
+	];
+	return db.batch ? db.batch(statements) : Promise.all(statements.map(statement => statement.all()));
+}
 
 const maintenanceService = {
 	async health(c) {
@@ -193,11 +214,13 @@ const maintenanceService = {
 		checks.push({
 			key: 'r2',
 			ok: true,
+			configured: !!c.env.r2,
 			message: c.env.r2 ? 'R2 binding is available' : 'R2 binding is not configured (optional)'
 		});
 		checks.push({
 			key: 'cloudflareEmail',
 			ok: true,
+			configured: !!c.env.email,
 			message: c.env.email ? 'Cloudflare Email binding is available' : 'Cloudflare Email binding is not configured (optional)'
 		});
 
@@ -212,6 +235,8 @@ const maintenanceService = {
 			missingResendWebhookEventColumns: EXPECTED_RESEND_WEBHOOK_EVENT_COLUMNS,
 			indexes: [],
 			missingIndexes: EXPECTED_INDEXES,
+			missingSearchIndexes: SEARCH_INDEXES,
+			emailSearchTable: false,
 			emailSearchRows: 0,
 			emailTotal: 0,
 			deliveryAttemptTable: false,
@@ -223,7 +248,7 @@ const maintenanceService = {
 			},
 			settingsInKv: false,
 			queryPlan: '',
-			usesIndex: false,
+			usesIndex: null,
 			durationMs: 0
 		};
 
@@ -234,36 +259,26 @@ const maintenanceService = {
 				attachmentColumnRows,
 				deliveryAttemptColumnRows,
 				resendWebhookEventColumnRows,
+				searchColumnRows,
 				indexRows,
 				deliveryAttemptIndexRows,
 				resendWebhookEventIndexRows,
-				searchTable,
-				deliveryAttemptTable,
-				resendWebhookEventTable,
+				oauthIndexRows
+			] = await readSchema(c.env.db);
+			details.emailSearchTable = !!searchColumnRows.results?.length;
+			details.deliveryAttemptTable = !!deliveryAttemptColumnRows.results?.length;
+			details.resendWebhookEventTable = !!resendWebhookEventColumnRows.results?.length;
+
+			// Count both tables in one snapshot so a concurrent delivery cannot skew the comparison.
+			const searchCount = details.emailSearchTable ? '(SELECT COUNT(*) FROM email_search)' : '0';
+			const [
 				emailCount,
-				searchCount,
 				queryPlan,
 				deliveryAttempts
 			] = await Promise.all([
-				c.env.db.prepare(`PRAGMA table_info(email)`).all(),
-				c.env.db.prepare(`PRAGMA table_info(attachments)`).all(),
-				c.env.db.prepare(`PRAGMA table_info(delivery_attempt)`).all(),
-				c.env.db.prepare(`PRAGMA table_info(resend_webhook_event)`).all(),
-				c.env.db.prepare(`SELECT name FROM sqlite_master WHERE type = 'index'`).all(),
-				c.env.db.prepare(`PRAGMA index_list(delivery_attempt)`).all(),
-				c.env.db.prepare(`PRAGMA index_list(resend_webhook_event)`).all(),
-				c.env.db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'email_search'`).first(),
-				c.env.db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'delivery_attempt'`).first(),
-				c.env.db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'resend_webhook_event'`).first(),
-				c.env.db.prepare(`SELECT COUNT(*) AS total FROM email`).first().catch(error => {
+				c.env.db.prepare(`SELECT (SELECT COUNT(*) FROM email) AS total, ${searchCount} AS searchRows`).first().catch(error => {
 					if (isMissingTable(error, 'email')) {
-						return { total: 0 };
-					}
-					throw error;
-				}),
-				c.env.db.prepare(`SELECT COUNT(*) AS total FROM email_search`).first().catch(error => {
-					if (isMissingTable(error, 'email_search')) {
-						return { total: 0 };
+						return { total: 0, searchRows: 0 };
 					}
 					throw error;
 				}),
@@ -275,7 +290,7 @@ const maintenanceService = {
 					ORDER BY email_id DESC
 					LIMIT 30
 				`).bind(0, '', emailConst.status.SAVING, isDel.NORMAL).all().catch(error => {
-					if (isMissingTable(error, 'email')) {
+					if (isMissingTable(error, 'email') || isMissingColumn(error)) {
 						return { results: [] };
 					}
 					throw error;
@@ -305,7 +320,8 @@ const maintenanceService = {
 			details.indexes = (indexRows.results || []).map(row => row.name);
 			const uniqueIndexNames = new Set([
 				...(deliveryAttemptIndexRows.results || []),
-				...(resendWebhookEventIndexRows.results || [])
+				...(resendWebhookEventIndexRows.results || []),
+				...(oauthIndexRows.results || [])
 			].filter(row => Number(row.unique) === 1).map(row => row.name));
 			details.missingIndexes = [...new Set([
 				...EXPECTED_INDEXES.filter(name => !details.indexes.includes(name)),
@@ -313,38 +329,25 @@ const maintenanceService = {
 					details.indexes.includes(name) && !uniqueIndexNames.has(name)
 				))
 			])];
-			details.emailTotal = emailCount.total;
-			details.emailSearchTable = !!searchTable;
-			details.deliveryAttemptTable = !!deliveryAttemptTable;
-			details.resendWebhookEventTable = !!resendWebhookEventTable;
+			details.missingSearchIndexes = SEARCH_INDEXES.filter(name => !details.indexes.includes(name));
+			details.emailTotal = Number(emailCount.total);
 			details.deliveryAttempts = deliveryAttempts;
-			details.emailSearchRows = searchCount.total;
+			details.emailSearchRows = Number(emailCount.searchRows ?? 0);
 			details.queryPlan = (queryPlan.results || []).map(row => row.detail || '').join(' | ');
-			details.usesIndex = /USING .*INDEX/i.test(details.queryPlan);
+			details.usesIndex = details.queryPlan ? /USING .*INDEX/i.test(details.queryPlan) : null;
 
+			details.missingColumns = [
+				...details.missingEmailColumns.map(name => `email.${name}`),
+				...details.missingAttachmentColumns.map(name => `attachments.${name}`),
+				...details.missingDeliveryAttemptColumns.map(name => `delivery_attempt.${name}`),
+				...details.missingResendWebhookEventColumns.map(name => `resend_webhook_event.${name}`)
+			];
 			checks.push({
 				key: 'schema',
-				ok: details.missingEmailColumns.length === 0
-					&& details.missingAttachmentColumns.length === 0
-					&& details.missingDeliveryAttemptColumns.length === 0
-					&& details.missingResendWebhookEventColumns.length === 0
-					&& details.deliveryAttemptTable
-					&& details.resendWebhookEventTable,
-				message: details.missingEmailColumns.length === 0
-					&& details.missingAttachmentColumns.length === 0
-					&& details.missingDeliveryAttemptColumns.length === 0
-					&& details.missingResendWebhookEventColumns.length === 0
-					&& details.deliveryAttemptTable
-					&& details.resendWebhookEventTable
+				ok: !details.missingColumns.length,
+				message: !details.missingColumns.length
 					? 'Email, attachment, delivery attempt, and webhook schema is complete'
-					: `Missing columns: ${[
-						...details.missingEmailColumns.map(name => `email.${name}`),
-						...details.missingAttachmentColumns.map(name => `attachments.${name}`),
-						...details.missingDeliveryAttemptColumns.map(name => `delivery_attempt.${name}`),
-						...details.missingResendWebhookEventColumns.map(name => `resend_webhook_event.${name}`),
-						...(!details.deliveryAttemptTable ? ['table.delivery_attempt'] : []),
-						...(!details.resendWebhookEventTable ? ['table.resend_webhook_event'] : [])
-					].join(', ')}`
+					: `Missing columns: ${details.missingColumns.join(', ')}`
 			});
 			checks.push({
 				key: 'indexes',
@@ -353,18 +356,22 @@ const maintenanceService = {
 					? 'Required indexes are present'
 					: `Missing indexes: ${details.missingIndexes.join(', ')}`
 			});
+			const searchOk = details.emailSearchTable && !details.missingSearchIndexes.length
+				&& details.emailTotal === details.emailSearchRows;
 			checks.push({
 				key: 'emailSearch',
-				ok: details.emailSearchTable && details.indexes.includes('idx_email_search_type_status_id'),
-				message: details.emailSearchTable && details.indexes.includes('idx_email_search_type_status_id')
-					? 'Email search table is available'
-					: 'Email search table or indexes are missing'
+				ok: searchOk,
+				message: !details.emailSearchTable ? 'Email search table is missing'
+					: details.missingSearchIndexes.length ? `Missing indexes: ${details.missingSearchIndexes.join(', ')}`
+						: searchOk ? 'Email search table is available'
+							: `Search records: ${details.emailSearchRows}; emails: ${details.emailTotal}`
 			});
+			const deliveryReady = details.deliveryAttemptTable && !details.missingDeliveryAttemptColumns.length;
 			checks.push({
 				key: 'deliveryAttempts',
-				ok: details.deliveryAttemptTable && details.deliveryAttempts.unresolved === 0,
-				message: !details.deliveryAttemptTable
-					? 'Delivery attempt table is missing'
+				ok: deliveryReady && details.deliveryAttempts.unresolved === 0,
+				message: !deliveryReady
+					? 'Delivery attempt table is missing or incomplete'
 					: details.deliveryAttempts.unresolved === 0
 						? 'No unresolved external delivery attempts'
 						: `${details.deliveryAttempts.unresolved} external delivery attempts require review`
@@ -388,6 +395,7 @@ const maintenanceService = {
 				{ key: 'schema', label: 'Repair schema' },
 				{ key: 'indexes', label: 'Repair indexes' },
 				{ key: 'delivery-reconcile', label: 'Reconcile delivery attempts' },
+				{ key: 'receive-recover', label: 'Recover pending incoming emails' },
 				{ key: 'search', label: 'Rebuild search table' },
 				{ key: 'codes-rescan', label: 'Rescan verification codes' },
 				{ key: 'codes-clean', label: 'Clean false positive codes' },
@@ -417,7 +425,7 @@ const maintenanceService = {
 			]);
 			dbInit.invalidateBootstrapStatus(c);
 			await dbInit.assertBootstrapReady(c);
-			return this.health(c);
+			return this.withMaintenanceResult(c, { action });
 		}
 
 		if (action === 'indexes') {
@@ -432,7 +440,7 @@ const maintenanceService = {
 			]);
 			dbInit.invalidateBootstrapStatus(c);
 			await dbInit.assertBootstrapReady(c);
-			return this.health(c);
+			return this.withMaintenanceResult(c, { action });
 		}
 
 		if (action === 'delivery-reconcile') {
@@ -468,10 +476,10 @@ const maintenanceService = {
 
 		if (action === 'search') {
 			await dbInit.runOptionalSqlList(c, SEARCH_TABLE_SQL_LIST);
-			await c.env.db.prepare(`DELETE FROM email_search`).run();
 
-			//游标分页重建，避免一次性把全表 email_id 载入内存
+			// Upsert first: interrupted repairs must leave unprocessed mail searchable.
 			let cursorEmailId = 0;
+			let scanned = 0;
 			while (true) {
 				const ids = await c.env.db.prepare(`
 					SELECT email_id AS emailId
@@ -488,9 +496,15 @@ const maintenanceService = {
 
 				cursorEmailId = emailIds[emailIds.length - 1];
 				await emailSearchService.syncEmailIds(c, emailIds);
+				scanned += emailIds.length;
+				if (emailIds.length < SEARCH_REBUILD_BATCH_SIZE) break;
 			}
 
-			return this.health(c);
+			const cleanup = await c.env.db.prepare(`
+				DELETE FROM email_search
+				WHERE NOT EXISTS (SELECT 1 FROM email WHERE email.email_id = email_search.email_id)
+			`).run();
+			return this.withMaintenanceResult(c, { action, scanned, removed: cleanup?.meta?.changes ?? 0 });
 		}
 
 		if (action === 'codes-rescan') {
@@ -534,7 +548,6 @@ const maintenanceService = {
 		let updated = 0;
 		let cleared = 0;
 		let backfilled = 0;
-		const changedIds = [];
 
 		while (true) {
 			const conditions = [
@@ -574,7 +587,9 @@ const maintenanceService = {
 			}
 
 			cursorEmailId = list[list.length - 1].emailId;
+			// Only the code column changes; it is not part of the email_search projection.
 			const statements = [];
+			const changes = [];
 
 			for (const row of list) {
 				scanned++;
@@ -585,6 +600,7 @@ const maintenanceService = {
 					continue;
 				}
 
+				changes.push({ currentCode, nextCode });
 				if (!currentCode) {
 					statements.push(
 						c.env.db.prepare(`UPDATE email SET code = ? WHERE email_id = ? AND code = ''`).bind(nextCode, row.emailId)
@@ -594,22 +610,17 @@ const maintenanceService = {
 						c.env.db.prepare(`UPDATE email SET code = ? WHERE email_id = ? AND code = ?`).bind(nextCode, row.emailId, currentCode)
 					);
 				}
-				changedIds.push(row.emailId);
-				updated++;
-
-				if (!currentCode && nextCode) {
-					backfilled++;
-				}
-
-				if (currentCode && !nextCode) {
-					cleared++;
-				}
 			}
 
-			await runBatch(c, statements);
+			const results = await runBatch(c, statements);
+			results.forEach((result, index) => {
+				if (result.meta?.changes === 0) return;
+				updated++;
+				if (!changes[index].currentCode) backfilled++;
+				if (!changes[index].nextCode) cleared++;
+			});
+			if (list.length < CODE_MAINTENANCE_BATCH_SIZE) break;
 		}
-
-		await emailSearchService.syncEmailIds(c, changedIds);
 
 		return {
 			action: existingOnly ? 'codes-clean' : 'codes-rescan',
@@ -625,7 +636,8 @@ const maintenanceService = {
 		const staleWindow = `-${staleMinutes} minutes`;
 		const dryRun = options.dryRun === true;
 		let cleared = 0;
-		const changedIds = [];
+		let cursorEmailId = 0;
+		let scanned = 0;
 
 		if (dryRun) {
 			const ids = await c.env.db.prepare(`
@@ -654,20 +666,24 @@ const maintenanceService = {
 			const ids = await c.env.db.prepare(`
 				SELECT email_id AS emailId
 				FROM email
-				WHERE code != ?
+				WHERE email_id > ?
+					AND code != ?
 					AND status != ?
 					AND is_del = ?
 					AND datetime(create_time) < datetime('now', ?)
 				ORDER BY email_id ASC
 				LIMIT ?
-			`).bind('', emailConst.status.SAVING, isDel.NORMAL, staleWindow, CODE_MAINTENANCE_BATCH_SIZE).all();
+			`).bind(cursorEmailId, '', emailConst.status.SAVING, isDel.NORMAL, staleWindow, CODE_MAINTENANCE_BATCH_SIZE).all();
 
 			const emailIds = (ids.results || []).map(row => row.emailId);
 			if (emailIds.length === 0) {
 				break;
 			}
+			cursorEmailId = emailIds[emailIds.length - 1];
+			scanned += emailIds.length;
 
-			const statements = chunkArray(emailIds).map(chunk => {
+			const chunks = chunkArray(emailIds);
+			const statements = chunks.map(chunk => {
 				const placeholders = chunk.map(() => '?').join(',');
 				return c.env.db.prepare(`
 				UPDATE email
@@ -679,16 +695,16 @@ const maintenanceService = {
 					AND datetime(create_time) < datetime('now', ?)
 			`).bind('', ...chunk, '', emailConst.status.SAVING, isDel.NORMAL, staleWindow);
 			});
-			await runBatch(c, statements);
-			changedIds.push(...emailIds);
-			cleared += emailIds.length;
+			const results = await runBatch(c, statements);
+			results.forEach((result, index) => {
+				cleared += result.meta?.changes ?? chunks[index].length;
+			});
+			if (emailIds.length < CODE_MAINTENANCE_BATCH_SIZE) break;
 		}
-
-		await emailSearchService.syncEmailIds(c, changedIds);
 
 		return {
 			action: 'codes-clear-stale',
-			scanned: cleared,
+			scanned,
 			updated: cleared,
 			backfilled: 0,
 			cleared,

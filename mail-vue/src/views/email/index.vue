@@ -10,9 +10,15 @@
                :time-sort="params.timeSort"
                :email-read="emailRead"
                :show-unread="true"
+               :unread-only="!!filters.unreadOnly"
+               :filtered="!!(filters.q || filters.unreadOnly || filters.hasAttachment)"
+               @clear-filters="changeFilters({})"
                actionLeft="4px"
                @jump="jumpContent"
   >
+    <template #first>
+      <MailboxFilters :filters="filters" @change="changeFilters" />
+    </template>
     <template #actions>
       <button type="button" class="icon action-icon" :aria-label="$t('order')" :title="$t('order')" @click="changeTimeSort">
         <Icon :icon="params.timeSort === 0 ? 'material-symbols-light:timer-arrow-down-outline' : 'material-symbols-light:timer-arrow-up-outline'" width="28" height="28"/>
@@ -27,10 +33,11 @@ import {useAccountStore} from "@/store/account.js";
 import {useEmailStore} from "@/store/email.js";
 import {useSettingStore} from "@/store/setting.js";
 import emailScroll from "@/components/email-scroll/index.vue"
+import MailboxFilters from "@/components/email-scroll/mailbox-filters.vue"
 import {emailList, emailDelete, emailDetail, emailLatest, emailRead} from "@/request/email.js";
 import {starAdd, starCancel} from "@/request/star.js";
-import {defineOptions, h, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref, watch} from "vue";
-import {sleepUntil, waitUntilVisible} from "@/utils/time-utils.js";
+import {defineOptions, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref, watch} from "vue";
+import {waitUntilVisible} from "@/utils/time-utils.js";
 import {createPollBackoff, trackUserActivity} from "@/utils/poll-backoff.js";
 import {createActiveTask} from "@/utils/active-task.js";
 import router from "@/router/index.js";
@@ -46,6 +53,7 @@ const emailStore = useEmailStore();
 const accountStore = useAccountStore();
 const settingStore = useSettingStore();
 const scroll = ref({})
+const filters = ref({})
 const params = reactive({
   timeSort: 0,
 })
@@ -63,9 +71,13 @@ onUnmounted(() => {
 })
 
 watch(() => accountStore.currentAccountId, () => {
-  existIds.clear();
   scroll.value.refreshList();
 })
+
+function changeFilters(next) {
+  filters.value = next
+  scroll.value.refreshList()
+}
 
 function changeTimeSort() {
   params.timeSort = params.timeSort ? 0 : 1
@@ -80,8 +92,6 @@ function jumpContent(email) {
   emailStore.contentData.showReply = true
   router.push('/message')
 }
-
-const existIds = new Set();
 
 // 没有新邮件时逐步放慢轮询；用户操作、切回或聚焦页面、收到新邮件时立即恢复设置的间隔
 async function latest(signal) {
@@ -113,42 +123,21 @@ async function pollLatest(signal, backoff) {
       continue;
     }
 
-    const latestId = scroll.value.latestEmail?.emailId
-
-    if (!scroll.value.firstLoad && autoRefresh > 1) {
+    const cursor = scroll.value.latestEmail
+    if (cursor && !scroll.value.firstLoad && autoRefresh > 1) {
       try {
         const accountId = accountStore.currentAccountId
-        const allReceive = scroll.value.latestEmail?.allReceive
-        const curTimeSort = params.timeSort
-        let list = []
-
-        //确保发起请求时最后一个邮件是当前账号的,或者
-        if (accountId === scroll.value.latestEmail?.reqAccountId) {
-          list = await emailLatest(latestId, accountId, allReceive, {signal});
-          backoff.settle(list.length)
-        }
-
-        //确保请求回来后，账号没有切换，时间排序没有改变，全部邮件类型没变
-        if (accountId === accountStore.currentAccountId && params.timeSort === curTimeSort && allReceive === accountStore.currentAccount.allReceive) {
-          if (list.length > 0) {
-
-            for (let email of list) {
-
-              email.reqAccountId = accountId;
-              email.allReceive = allReceive;
-
-              if (!existIds.has(email.emailId)) {
-
-                existIds.add(email.emailId)
-                scroll.value.addItem(email)
-
-                if (!await sleepUntil(50, signal)) return
-              }
-
-            }
-
-          }
-
+        const {allReceive} = cursor
+        if (accountId !== cursor.reqAccountId || allReceive !== accountStore.currentAccount.allReceive) continue
+        const list = await emailLatest(cursor.emailId, accountId, allReceive, {signal, filters: filters.value})
+        // A refresh invalidates the cursor synchronously, even for the same account.
+        if (signal.aborted || scroll.value.latestEmail !== cursor
+            || accountId !== accountStore.currentAccountId || allReceive !== accountStore.currentAccount.allReceive) continue
+        backoff.settle(list.length)
+        for (const email of list) {
+          email.reqAccountId = accountId
+          email.allReceive = allReceive
+          scroll.value.addItem(email)
         }
       } catch (e) {
         if (signal.aborted) return
@@ -173,7 +162,7 @@ function cancelStar(email) {
 function getEmailList(emailId, size, withTotal = 1, options) {
   const accountId =  accountStore.currentAccountId;
   const allReceive = accountStore.currentAccount.allReceive;
-  return emailList(accountId, allReceive, emailId, params.timeSort, size, 0, withTotal, options).then(data => {
+  return emailList(accountId, allReceive, emailId, params.timeSort, size, 0, withTotal, {...options, filters: filters.value}).then(data => {
     if (data.latestEmail) {
       data.latestEmail.reqAccountId = accountId;
       data.latestEmail.allReceive = allReceive;

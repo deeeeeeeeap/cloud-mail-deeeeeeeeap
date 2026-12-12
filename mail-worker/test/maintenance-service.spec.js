@@ -121,7 +121,7 @@ describe('maintenance service', () => {
 									return { results: [] };
 								}
 								if (sql.includes('EXPLAIN QUERY PLAN')) {
-									return { results: [] };
+									throw new Error('no such column: code');
 								}
 								return { results: [] };
 							},
@@ -132,7 +132,7 @@ describe('maintenance service', () => {
 								if (sql.includes('COUNT(*) AS total FROM email_search')) {
 									throw new Error('no such table: email_search');
 								}
-								if (sql.includes('COUNT(*) AS total FROM email')) {
+								if (sql.includes('COUNT(*) FROM email')) {
 									return { total: 7 };
 								}
 								return null;
@@ -147,7 +147,37 @@ describe('maintenance service', () => {
 
 		expect(result.details.emailTotal).toBe(7);
 		expect(result.details.emailSearchRows).toBe(0);
+		expect(result.details.usesIndex).toBeNull();
+		expect(result.details.missingColumns).toContain('email.code');
 		expect(result.checks.find(item => item.key === 'emailSearch').ok).toBe(false);
+	});
+
+	it('batches schema probes and warns when the search table is incomplete despite all indexes', async () => {
+		const indexes = ['idx_email_search_type_status_id', 'idx_email_search_del_id', 'idx_email_search_user_id'];
+		const db = {
+			prepare(sql) {
+				return {
+					sql,
+					bind() { return this; },
+					async all() { return { results: [] }; },
+					async first() {
+						expect(sql).toContain('COUNT(*) FROM email_search');
+						return { total: 9, searchRows: 7 };
+					}
+				};
+			},
+			batch: vi.fn(async statements => statements.map(({sql}) => {
+				if (sql.includes('table_info(email_search)')) return { results: [{ name: 'email_id' }] };
+				if (sql.includes("type = 'index'")) return { results: indexes.map(name => ({name})) };
+				return { results: [] };
+			}))
+		};
+		const result = await maintenanceService.health({ env: { db } });
+		expect(db.batch).toHaveBeenCalledTimes(1);
+		expect(result.details.missingSearchIndexes).toEqual([]);
+		expect(result.checks.find(item => item.key === 'emailSearch')).toMatchObject({
+			ok: false, message: 'Search records: 7; emails: 9'
+		});
 	});
 
 	it('reports incoming recovery attachment columns as part of schema health', async () => {
@@ -265,6 +295,7 @@ describe('maintenance service', () => {
 		const result = await maintenanceService.health(c);
 
 		expect(result.checks.find(item => item.key === 'schema').ok).toBe(false);
+		expect(result.checks.find(item => item.key === 'deliveryAttempts').ok).toBe(false);
 		expect(result.details.deliveryAttempts).toEqual({
 			total: 0,
 			unresolved: 0,
@@ -457,13 +488,21 @@ describe('maintenance service', () => {
 		};
 		vi.spyOn(maintenanceService, 'health').mockResolvedValue({ ok: true });
 
-		await maintenanceService.repair(c, 'search');
+		const result = await maintenanceService.repair(c, 'search');
 
 		expect(dbInit.runOptionalSqlList).toHaveBeenCalled();
-		expect(statements).toContain('DELETE FROM email_search');
+		expect(result.lastAction).toMatchObject({ action: 'search', scanned: 2 });
+		expect(statements.at(-1)).toMatch(/DELETE FROM email_search\s+WHERE NOT EXISTS/);
 		expect(statements.some(sql => sql.includes('WHERE email_id > ?'))).toBe(true);
 		expect(emailSearchService.syncEmailIds).toHaveBeenCalledTimes(1);
 		expect(emailSearchService.syncEmailIds).toHaveBeenCalledWith(c, [1, 2]);
+	});
+
+	it('leaves unprocessed search records intact when a batch fails', async () => {
+		const { db, statements } = createMaintenanceDb([[{ emailId: 21 }]]);
+		emailSearchService.syncEmailIds.mockRejectedValueOnce(new Error('interrupted'));
+		await expect(maintenanceService.repair({ env: { db } }, 'search')).rejects.toThrow('interrupted');
+		expect(statements.some(item => item.sql.includes('DELETE FROM email_search'))).toBe(false);
 	});
 
 	it('repairs code indexes with the expected index statements', async () => {
@@ -520,7 +559,7 @@ describe('maintenance service', () => {
 		expect(recorder.batched).toHaveLength(1);
 		expect(recorder.batched[0].sql).toContain('WHERE email_id = ? AND code = ?');
 		expect(recorder.batched[0].bindings).toEqual(['', 1, '20260518']);
-		expect(emailSearchService.syncEmailIds).toHaveBeenCalledWith(c, [1]);
+		expect(emailSearchService.syncEmailIds).not.toHaveBeenCalled();
 	});
 
 	it('rescans all received emails and backfills missed alphanumeric codes', async () => {
@@ -551,7 +590,7 @@ describe('maintenance service', () => {
 		expect(recorder.batched).toHaveLength(1);
 		expect(recorder.batched[0].sql).toContain("WHERE email_id = ? AND code = ''");
 		expect(recorder.batched[0].bindings).toEqual(['AB12CD', 3]);
-		expect(emailSearchService.syncEmailIds).toHaveBeenCalledWith(c, [3]);
+		expect(emailSearchService.syncEmailIds).not.toHaveBeenCalled();
 	});
 
 	it('clears all expired site-wide verification codes in safe batches', async () => {
@@ -575,7 +614,7 @@ describe('maintenance service', () => {
 		expect(update.sql).toContain('AND code != ?');
 		expect(update.sql).toContain("datetime(create_time) < datetime('now', ?)");
 		expect(update.bindings).toEqual(['', 7, 8, '', 6, 0, '-15 minutes']);
-		expect(emailSearchService.syncEmailIds).toHaveBeenCalledWith(c, [7, 8]);
+		expect(emailSearchService.syncEmailIds).not.toHaveBeenCalled();
 	});
 
 	it('clears expired codes in chunks that respect the D1 bind limit', async () => {
@@ -598,7 +637,18 @@ describe('maintenance service', () => {
 		updates.forEach(update => {
 			expect(update.bindings.length).toBeLessThanOrEqual(100);
 		});
-		expect(emailSearchService.syncEmailIds).toHaveBeenCalledWith(c, rows.map(row => row.emailId));
+		const selects = recorder.statements.filter(item => item.sql.includes('SELECT email_id'));
+		expect(selects.map(item => item.bindings[0])).toEqual([0, 100]);
+		expect(emailSearchService.syncEmailIds).not.toHaveBeenCalled();
+	});
+
+	it('does not count concurrent updates as successful code maintenance', async () => {
+		const { db } = createMaintenanceDb([[{
+			emailId: 5, code: '', subject: 'Your login code', text: '922951', html: ''
+		}]]);
+		db.batch = async () => [{ meta: { changes: 0 } }];
+		const result = await maintenanceService.rescanCodes({ env: { db } });
+		expect(result).toMatchObject({ scanned: 1, updated: 0, backfilled: 0, cleared: 0 });
 	});
 
 	it('can dry-run expired code clearing without updating rows', async () => {

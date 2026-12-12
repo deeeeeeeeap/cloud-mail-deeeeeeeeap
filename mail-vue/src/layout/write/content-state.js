@@ -1,3 +1,7 @@
+export function escapeQuotedText(value) {
+  return String(value ?? '').replace(/[&<>]/g, char => ({'&': '&amp;', '<': '&lt;', '>': '&gt;'}[char]))
+}
+
 export function stageProgrammaticWriterContent({form, defaultValue}, {
   content = '',
   text = ''

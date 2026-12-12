@@ -1,5 +1,15 @@
 const zhTw = {
     ux: {
+        "noMatchingMail": "沒有符合條件的郵件",
+        "clearFilters": "清除篩選",
+        "selectionCount": "已選 {count} 封",
+        "inboxSearch": "搜尋主旨、寄件人或信箱",
+        "sentSearch": "搜尋主旨或收件人",
+        "unreadOnly": "僅顯示未讀",
+        "hasAttachment": "有附件",
+        "attachmentReadFailed": "無法讀取附件 {name}，請重新選擇。",
+        "draftCleanupFailed": "郵件已寄出，但本機草稿未清除，請檢查草稿匣。",
+        "messageLoadFailed": "郵件載入失敗",
         "searchAction": "搜尋",
         "codeSearch": "搜尋服務、主旨或收件信箱",
         "codeWindow": "接收時間",

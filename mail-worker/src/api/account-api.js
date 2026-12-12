@@ -31,8 +31,8 @@ app.put('/account/setName', async (c) => {
 });
 
 app.put('/account/setAllReceive', async (c) => {
-	await accountService.setAllReceive(c, await readAccountJson(c), userContext.getUserId(c));
-	return c.json(result.ok());
+	const enabled = await accountService.setAllReceive(c, await readAccountJson(c), userContext.getUserId(c));
+	return c.json(result.ok({ allReceive: enabled }));
 });
 
 app.put('/account/setAsTop', async (c) => {

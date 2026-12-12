@@ -1,10 +1,13 @@
 <template>
   <div class="header">
     <div class="header-btn">
-      <button class="menu-toggle icon-button" type="button" :aria-label="$t('toggleNavigation')" :aria-expanded="uiStore.asideShow" aria-controls="app-navigation" @click="changeAside">
+      <button class="menu-toggle icon-button" type="button" :title="$t('toggleNavigation')" :aria-label="$t('toggleNavigation')" :aria-expanded="uiStore.asideShow" aria-controls="app-navigation" @click="changeAside">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg>
       </button>
       <span class="breadcrumb-item">{{ $t(route.meta.title) }}</span>
+      <span v-if="['email', 'send'].includes(route.name)" class="current-address">
+        {{ accountStore.currentAccount.allReceive ? $t('allMail') : accountStore.currentAccount.email }}
+      </span>
     </div>
     <button v-perm="'email:send'" class="writer-box" type="button"
          :class="{'writer-secondary': route.name === 'code-center'}"
@@ -17,10 +20,10 @@
       <span>{{ writerOpening ? $t('ux.writerLoading') : $t('composeMessage') }}</span>
     </button>
     <div class="toolbar">
-      <button class="icon-button desktop-utility" type="button" :aria-label="$t('toggleTheme')" :aria-pressed="uiStore.dark" @click="openDark">
+      <button class="icon-button desktop-utility" type="button" :title="$t('toggleTheme')" :aria-label="$t('toggleTheme')" :aria-pressed="uiStore.dark" @click="openDark">
         <Icon :icon="uiStore.dark ? 'cloud-mail:sun' : 'cloud-mail:moon'" width="20" height="20"/>
       </button>
-      <button class="icon-button desktop-utility" type="button" :aria-label="$t('noticeTitle')" @click="openNotice">
+      <button class="icon-button desktop-utility" type="button" :title="$t('noticeTitle')" :aria-label="$t('noticeTitle')" @click="openNotice">
         <Icon icon="cloud-mail:notice" width="20" height="20"/>
       </button>
       <el-dropdown class="mobile-utility" trigger="click" placement="bottom-end">
@@ -82,6 +85,7 @@ import {logout} from "@/request/login.js";
 import {Icon} from "@iconify/vue/offline";
 import {useUiStore} from "@/store/ui.js";
 import {useUserStore} from "@/store/user.js";
+import {useAccountStore} from "@/store/account.js";
 import {useRoute} from "vue-router";
 import {computed, nextTick, ref} from "vue";
 import {useSettingStore} from "@/store/setting.js";
@@ -93,6 +97,7 @@ const {t} = useI18n();
 const route = useRoute();
 const settingStore = useSettingStore();
 const userStore = useUserStore();
+const accountStore = useAccountStore();
 const uiStore = useUiStore();
 const logoutLoading = ref(false)
 const writerOpening = ref(false)
@@ -296,11 +301,24 @@ async function clickLogout() {
 }
 
 .breadcrumb-item {
+  flex-shrink: 0;
+  max-width: calc(100% - 52px);
   font-weight: 600;
   font-size: 17px;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+.current-address {
+  padding-left: 14px;
+  border-left: 1px solid var(--el-border-color);
+  color: var(--secondary-text-color);
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  @media (max-width: 767px) { display: none; }
 }
 
 .writer-box {
@@ -316,9 +334,9 @@ async function clickLogout() {
   color: var(--el-bg-color);
   font-weight: 600;
   cursor: pointer;
-  box-shadow: 0 3px 8px rgb(76 97 213 / 18%);
+  box-shadow: 0 2px 4px rgb(76 97 213 / 12%);
   transition: background-color var(--transition-fast), transform var(--transition-fast), box-shadow var(--transition-fast);
-  &:hover { background: var(--el-color-primary-dark-2); box-shadow: 0 4px 12px rgb(76 97 213 / 25%); }
+  &:hover { background: var(--el-color-primary-dark-2); box-shadow: 0 3px 8px rgb(76 97 213 / 18%); }
   &:active { transform: translateY(1px); }
 }
 
@@ -335,6 +353,14 @@ async function clickLogout() {
   cursor: pointer;
   transition: background-color var(--transition-fast), color var(--transition-fast);
   &:hover { background: var(--base-fill); }
+}
+
+.menu-toggle {
+  transition: transform var(--transition-fast), background-color var(--transition-fast), color var(--transition-fast);
+  &:active { transform: scale(.93); }
+  &:hover { color: var(--el-color-primary); }
+  path { transition: transform var(--panel-slide); }
+  &[aria-expanded="false"] path { transform: translateX(-3px); }
 }
 
 .toolbar {

@@ -1,6 +1,7 @@
 import axios from 'axios'
 import i18n from '@/i18n/index.js'
 import { useSettingStore } from '@/store/setting.js'
+import { useUiStore } from '@/store/ui.js'
 import { clearAuthSession, getSessionGeneration } from '@/session/auth-session.js'
 import { classifyHttpError, isCurrentSessionResponse } from '@/axios/response-error.js'
 
@@ -60,6 +61,10 @@ http.interceptors.response.use(async res => {
   }
 
   if (classification.kind === 'edge-forbidden') {
+    if (!currentResponse || useUiStore().writerRef?.hasUnsavedContent?.()) {
+      if (currentResponse && !noMsg) showApiMessage(localized('reqFailErrorMsg'), 'error')
+      return Promise.reject(error)
+    }
     // Only a non-JSON edge/challenge response may trigger the one-shot reload path.
     if (!sessionStorage.getItem('reloaded-on-403')) {
       sessionStorage.setItem('reloaded-on-403', '1')

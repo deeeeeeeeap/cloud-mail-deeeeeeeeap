@@ -241,26 +241,19 @@ const accountService = {
 	},
 
 	async allAccount(c, params) {
-
-		let { userId, num, size } = params
-
-		userId = Number(userId)
-
-		num = Number(num)
-		size = Number(size)
-
-		if (size > 30) {
-			size = 30;
-		}
-
-		num = (num - 1) * size;
-
-		const userRow = await userService.selectByIdIncludeDel(c, userId);
-
-		const list = await orm(c).select().from(account).where(and(eq(account.userId, userId),ne(account.email,userRow.email))).limit(size).offset(num);
-		const { total } = await orm(c).select({ total: count() }).from(account).where(eq(account.userId, userId)).get();
-
-		return { list, total }
+		const userId = Number(params.userId);
+		if (!Number.isSafeInteger(userId) || userId < 1) throw new BizError(t('notExistUser'), 400);
+		const { size, offset } = userService.listPage(params, 10, 30);
+		const db = orm(c);
+		const where = and(
+			eq(account.userId, userId),
+			ne(sql`${account.email} COLLATE NOCASE`, sql`(SELECT email FROM user WHERE user_id = ${userId})`)
+		);
+		const [list, [{ total }]] = await db.batch([
+			db.select().from(account).where(where).orderBy(asc(account.accountId)).limit(size).offset(offset),
+			db.select({ total: count() }).from(account).where(where)
+		]);
+		return { list, total };
 	},
 
 	async physicsDelete(c, params) {
@@ -274,14 +267,16 @@ const accountService = {
 	},
 
 	async setAllReceive(c, params, userId) {
-		let a = null
 		const { accountId } = params;
 		const accountRow = await this.selectById(c, accountId);
-		if (accountRow.userId !== userId) {
-			return;
+		if (!accountRow || accountRow.userId !== userId) {
+			throw new BizError(t('noUserAccount'), 403);
 		}
-		await orm(c).update(account).set({ allReceive: accountConst.allReceive.CLOSE }).where(eq(account.userId, userId)).run();
-		await orm(c).update(account).set({ allReceive: accountRow.allReceive ? 0 : 1 }).where(eq(account.accountId, accountId)).run();
+		const next = accountRow.allReceive ? accountConst.allReceive.CLOSE : accountConst.allReceive.OPEN;
+		await orm(c).update(account).set({
+			allReceive: sql`CASE WHEN ${account.accountId} = ${accountId} THEN ${next} ELSE 0 END`
+		}).where(and(eq(account.userId, userId), or(eq(account.accountId, accountId), eq(account.allReceive, 1)))).run();
+		return next;
 	},
 
 	async setAsTop(c, params, userId) {

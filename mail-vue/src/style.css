@@ -126,16 +126,17 @@ html:root {
     --el-border-color: #d9e0ec;
     --el-border-color-light: #e4e9f2;
     --el-border-color-lighter: #edf0f6;
-    --el-border-radius-base: 10px;
+    --el-border-radius-base: 8px;
     --el-bg-color: #ffffff;
     --el-fill-color-light: #f4f6f9;
     --radius-sm: 7px;
-    --radius-md: 10px;
-    --radius-lg: 16px;
+    --radius-md: 8px;
+    --radius-lg: 8px;
     --shadow-card: 0 2px 4px rgb(25 38 60 / 2%), 0 8px 24px rgb(25 38 60 / 3%);
     --shadow-card-hover: 0 4px 8px rgb(25 38 60 / 3%), 0 12px 32px rgb(25 38 60 / 7%);
     --transition-fast: 150ms ease;
     --transition-base: 200ms ease;
+    --panel-slide: 300ms cubic-bezier(.32, .08, .16, 1);
     --extra-light-fill: #f5f7fc;
     --light-fill: #f0f3f9;
     --light-border: var(--el-border-color-light);
@@ -154,7 +155,7 @@ html:root {
     --regular-text-color: var(--el-text-color-regular);
     --light-border-color: var(--el-border-color-light);
     --choose-account-background: var(--el-color-primary-light-9);
-    --email-scroll-content-color: #65748b;
+    --email-scroll-content-color: var(--el-text-color-secondary);
     --email-hover-background: #f5f7fc;
     --form-desc-color: #687386;
     --login-switch-color: var(--el-color-primary);
@@ -246,15 +247,10 @@ html:root.dark {
 button { touch-action: manipulation; }
 svg { vertical-align: middle; }
 
-/* 用户开启“减少动效”时，关闭装饰性动画 */
-@media (prefers-reduced-motion: reduce) {
-    *,
-    *::before,
-    *::after {
-        animation-duration: 0.01ms !important;
-        animation-iteration-count: 1 !important;
-        transition-duration: 0.01ms !important;
-    }
+html.dark .el-button--primary:not(.is-plain, .is-link, .is-text) {
+    --el-button-text-color: #122039;
+    --el-button-hover-text-color: #122039;
+    --el-button-active-text-color: #122039;
 }
 
 
@@ -277,13 +273,14 @@ svg { vertical-align: middle; }
     min-width: 0; flex: 1; border-radius: 8px;
 }
 .mail-address-field.el-input-group > .el-input-group__append {
-    min-width: 0; min-height: 44px; flex: 0 0 44%; max-width: 168px;
+    min-width: 0; min-height: 44px; flex: 0 0 48%; max-width: 168px;
     padding: 0 !important; background: transparent; border: 0; box-shadow: none; border-radius: 8px;
 }
 .mail-address-field.el-input-group .el-input-group__append .ui-select.el-select {
     display: block; width: 100%; margin: 0 !important; flex: 1;
 }
 .mail-address-field.el-input-group .el-input-group__append .ui-select.el-select .el-select__wrapper {
+    padding-inline: 8px; gap: 4px;
     min-height: 44px; border-radius: 8px; background: var(--el-bg-color);
     box-shadow: 0 0 0 1px var(--el-border-color) inset, 0 1px 2px rgb(0 0 0 / 3%);
 }

@@ -11,11 +11,11 @@ app.get('/maintenance/health', async (c) => {
 });
 
 app.post('/maintenance/repair', async (c) => {
-	const { action } = await readBoundedJson(
+	const body = await readBoundedJson(
 		c,
 		MAINTENANCE_JSON_MAX_BYTES,
 		'maintenance JSON body exceeds 16 KiB'
 	);
-	const data = await maintenanceService.repair(c, action);
+	const data = await maintenanceService.repair(c, body?.action);
 	return c.json(result.ok(data));
 });
