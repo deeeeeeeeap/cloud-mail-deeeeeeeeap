@@ -9,10 +9,8 @@
                  :show-star="false"
                  show-user-info
                  show-status
-                 actionLeft="4px"
                  :show-account-icon="false"
                  :time-sort="params.timeSort"
-                 :item-height="65"
                  @jump="jumpContent"
                  @refresh-before="refreshBefore"
                  @right-search="rightSearch"
@@ -23,10 +21,13 @@
         <div class="mail-search-field">
           <UiSelect v-model="params.searchType" class="search-kind-select" :aria-label="$t('select')"
             :options="searchOptions" :placeholder="$t('select')"/>
-          <el-input v-model="searchValue" :placeholder="$t('searchByContent')" class="search-input"
-            @keyup.enter="search"/>
+          <el-input v-model="searchValue" :placeholder="$t('searchByContent')" class="search-input" clearable
+            :aria-label="$t('searchByContent')" @keyup.enter="search" @clear="search"/>
+          <button type="button" class="search-submit" :aria-label="$t('ux.searchAction')" :title="$t('ux.searchAction')" @click="search">
+            <Icon icon="cloud-mail:search" width="20" height="20"/>
+          </button>
         </div>
-        <el-select v-model="params.type" placeholder="Select" class="status-select" @change="typeSelectChange">
+        <el-select v-model="params.type" :aria-label="$t('tabStatus')" class="status-select" @change="typeSelectChange">
           <el-option key="1" :label="$t('all')" value="all"/>
           <el-option key="3" :label="$t('received')" value="receive"/>
           <el-option key="2" :label="$t('sent')" value="send"/>
@@ -34,15 +35,15 @@
           <el-option key="noone" :label="$t('noRecipientTitle')" value="noone"/>
         </el-select>
       </template>
-      <template #actions>
-        <button type="button" class="icon action-icon" :aria-label="$t('searchByContent')" :title="$t('searchByContent')" @click="search">
-          <Icon icon="iconoir:search" width="20" height="20"/>
+      <template #order="{ compact }">
+        <button type="button" :class="compact ? 'action-icon' : 'time-order'" :aria-label="$t('date') + ' ' + $t('order')" :title="$t('order')" @click="changeTimeSort">
+          <span v-if="!compact">{{ $t('date') }}</span>
+          <Icon :icon="params.timeSort === 0 ? 'material-symbols-light:timer-arrow-down-outline' : 'material-symbols-light:timer-arrow-up-outline'" :width="compact ? 24 : 20"/>
         </button>
-        <button type="button" class="icon action-icon" :aria-label="$t('order')" :title="$t('order')" @click="changeTimeSort">
-          <Icon :icon="params.timeSort === 0 ? 'material-symbols-light:timer-arrow-down-outline' : 'material-symbols-light:timer-arrow-up-outline'" width="28" height="28"/>
-        </button>
-        <button type="button" class="icon action-icon" :aria-label="$t('clearEmail')" :title="$t('clearEmail')" @click="openBathDelete">
-          <Icon icon="fluent:broom-sparkle-16-regular" width="22" height="22"/>
+      </template>
+      <template #actions="{ selectedCount }">
+        <button v-if="!selectedCount" v-perm="'all-email:delete'" type="button" class="action-icon" :aria-label="$t('clearEmail')" :title="$t('clearEmail')" @click="openBathDelete">
+          <Icon icon="fluent:broom-sparkle-16-regular" width="20" height="20"/>
         </button>
       </template>
     </emailScroll>
@@ -418,29 +419,59 @@ async function pollLatest(signal, backoff) {
 }
 
 
-.search {
-  padding-top: 5px;
-  padding-bottom: 5px;
-}
-
-
-
-:deep(.header-actions) {
-  padding-top: 8px;
-  padding-bottom: 8px;
-}
-
-.mail-search-field { display: flex; align-items: center; gap: 8px; min-width: 0; width: min(100%, 360px); }
-.mail-search-field .search-kind-select { flex: 0 0 112px; --ui-select-height: 36px; }
-.mail-search-field .search-input { flex: 1; }
-@media (pointer: coarse) {
-  .mail-search-field .search-input { height: 44px; }
-}
-.search-input {
-  width: 100%;
-  max-width: none;
+.mail-search-field {
+  display: flex;
+  align-items: center;
   min-width: 0;
-  height: 36px;
+  border-radius: 8px;
+  box-shadow: inset 0 0 0 1px var(--el-border-color);
+  transition: box-shadow var(--transition-fast);
+
+  &:focus-within {
+    box-shadow: inset 0 0 0 1px var(--el-color-primary), 0 0 0 3px var(--el-color-primary-light-9);
+  }
+
+  .search-kind-select { flex: 0 0 116px; }
+  .search-input { min-width: 0; flex: 1; height: 38px; }
+  .search-kind-select :deep(.el-select__wrapper),
+  .search-input :deep(.el-input__wrapper) {
+    background: transparent;
+    box-shadow: none;
+    font-size: 14px;
+  }
+  .search-kind-select :deep(.el-select__wrapper) {
+    gap: 6px;
+    padding-inline: 12px;
+    border-radius: 8px 0 0 8px;
+    &:hover { background: var(--light-fill); }
+  }
+  .search-input::before { content: ''; height: 18px; margin: auto 0; border-left: 1px solid var(--el-border-color); }
+}
+
+.search-submit, .time-order {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: 5px;
+  color: var(--regular-text-color);
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+  transition: color var(--transition-fast), background-color var(--transition-fast);
+  &:hover { color: var(--el-color-primary); background: var(--el-color-primary-light-9); }
+}
+.search-submit { width: 34px; height: 32px; margin-right: 4px; color: var(--el-color-primary); }
+.time-order { justify-self: end; padding: 0 4px; margin-right: -4px; min-height: 32px; font: inherit; }
+.status-select { width: 128px; }
+.status-select :deep(.el-select__wrapper) { min-height: 38px; }
+
+@container (max-width: 599px) {
+  .mail-search-field { grid-area: filters; margin-left: 9px; }
+  .mail-search-field .search-kind-select { flex-basis: 98px; }
+  .status-select { grid-area: status; width: 100%; }
+}
+@media (pointer: coarse) {
+  .mail-search-field .search-input, .status-select :deep(.el-select__wrapper) { min-height: 44px; }
+  .search-submit { width: 40px; height: 40px; }
 }
 
 .clear-email {
@@ -459,41 +490,12 @@ async function pollLatest(signal, backoff) {
   }
 }
 
-.status-select {
-  margin-bottom: 2px;
-  width: 102px;
-
-  :deep(.el-select__wrapper) {
-    min-height: 28px;
-  }
-}
-
-.input-with-select {
-  max-width: 200px;
-  border-radius: 0 4px 4px 0;
-}
-
-:deep(.input-with-select .el-input-group__append) {
-  background-color: var(--el-fill-color-blank);
-}
-
-:deep(.el-select__wrapper) {
+.clear-email :deep(.el-select__wrapper) {
   padding: 2px 10px;
   min-height: 36px;
 }
 
-@media (max-width: 767px) {
-  .search-input {
-    max-width: none;
-    min-width: 0;
-  }
-}
-
 :deep(.el-date-editor.el-input__wrapper) {
   width: 303px;
-}
-
-.icon {
-  cursor: pointer;
 }
 </style>

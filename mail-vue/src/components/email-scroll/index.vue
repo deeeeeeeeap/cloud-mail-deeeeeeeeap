@@ -1,5 +1,5 @@
 <template>
-  <div class="email-container" :class="{compact: isMobile}" :aria-busy="loading">
+  <div class="email-container" :class="{compact: isMobile, 'admin-mail': type === 'all-email'}" :aria-busy="loading">
     <div class="header-actions" :class="{'has-filters': !!$slots.first}">
       <el-checkbox
           :aria-label="t('selectAll')"
@@ -15,7 +15,8 @@
         <button type="button" class="icon reload action-icon" :aria-label="t('refreshList')" :title="t('refreshList')" @click="refresh">
           <Icon icon="ion:reload" width="18" height="18"/>
         </button>
-        <slot name="actions"></slot>
+        <slot v-if="isMobile" name="order" :compact="true"></slot>
+        <slot name="actions" :selected-count="selectedCount"></slot>
         <button v-perm="type === 'all-email' ? 'all-email:delete' : 'email:delete'" type="button" class="icon delete action-icon"
                 :aria-label="t('delete')" :title="t('delete')" v-if="selectedCount > 0" @click="handleDelete">
           <Icon icon="uiw:delete" width="16" height="16"/>
@@ -32,6 +33,12 @@
                 :aria-label="t('emailAccount')" :title="t('emailAccount')" :aria-expanded="accountShow" @click="changeAccountShow">
           <Icon icon="akar-icons:dot-grid-fill" width="16" height="16"/>
         </button>
+      </div>
+      <div v-if="type === 'all-email' && !isMobile" class="mail-columns">
+        <span>{{ t('sender') }}</span>
+        <span>{{ t('subject') }}</span>
+        <span>{{ t('selectEmail') }} / {{ t('user') }}</span>
+        <slot name="order" :compact="false"></slot>
       </div>
     </div>
 
@@ -79,7 +86,7 @@
                         :data-tone="item.senderTone" aria-hidden="true">{{ item.senderInitial }}</span>
                   <div class="email-status" v-if="showStatus">
                     <el-tooltip effect="dark" :content="item.statusIcon.content">
-                      <Icon :icon="item.statusIcon.icon" :style="`color: ${item.statusIcon.color}`" width="20" height="20"/>
+                      <Icon :icon="item.statusIcon.icon" :style="{color: item.statusIcon.color}" :aria-label="item.statusIcon.content" width="20" height="20"/>
                     </el-tooltip>
                     <div class="del-status" v-if="item.isDel">
                       <el-tooltip effect="dark" :content="item.isDelContent">
@@ -91,6 +98,9 @@
                     <span>
                       <slot name="name" :email="item">{{ item.senderLabel }}</slot>
                     </span>
+                    <span class="sender-address" v-if="showUserInfo && !isMobile && item.sendEmail && item.senderLabel !== item.sendEmail">
+                      {{ item.sendEmail }}
+                    </span>
                   </span>
                   <span class="phone-time">{{ item.formatCreateTime }}</span>
                 </div>
@@ -101,31 +111,27 @@
                         <Icon icon="iconamoon:attachment-fill" width="16" height="16" :aria-label="t('attachments')" />
                       </span>
                       <button v-if="item.code" type="button" class="code-tag" :aria-label="t('copy') + ' ' + item.code" @click.stop="copyCode(item.code)">{{ item.code }}</button>
-                      <span class="subject-text">
+                      <span class="subject-text" :title="showUserInfo ? item.subject : undefined">
                         <slot name="subject" :email="item" >
                           {{ item.subject || '(' + t('noSubject') + ')' }}
                         </slot>
                       </span>
                     </span>
-                    <span class="email-content">{{ item.formatText || '\u200B' }}</span>
+                    <span v-if="!showUserInfo || item.formatText" class="email-content">{{ item.formatText || '\u200B' }}</span>
                   </div>
-                  <div class="user-info" v-if="showUserInfo">
-                    <div class="user">
-                      <span>
-                        <Icon icon="mynaui:user" width="20" height="20"/>
-                      </span>
-                      <span>{{ item.userEmail }}</span>
-                    </div>
-                    <div class="account">
-                      <span>
-                        <Icon icon="mdi-light:email" width="20" height="20"/>
-                      </span>
-                      <span>{{ item.type === 0 ? item.toEmail : item.sendEmail }}</span>
-                    </div>
+                </div>
+                <div class="user-info" v-if="showUserInfo">
+                  <div v-if="item.mailboxAddress" class="account" :title="t('selectEmail') + ': ' + item.mailboxAddress">
+                    <Icon icon="cloud-mail:mail" width="16" height="16" :aria-label="t('selectEmail')"/>
+                    <span>{{ item.mailboxAddress }}</span>
+                  </div>
+                  <div v-if="item.userEmail && item.userEmail !== item.mailboxAddress" class="user" :title="t('user') + ': ' + item.userEmail">
+                    <Icon icon="cloud-mail:user" width="16" height="16" :aria-label="t('user')"/>
+                    <span>{{ item.userEmail }}</span>
                   </div>
                 </div>
               </div>
-              <div class="email-right" :style="showUserInfo ? 'align-self: start;':''">
+              <div class="email-right">
                 <span class="email-time">{{ item.formatCreateTime }}</span>
                 <button v-if="showUnread && item.unread === EmailUnreadEnum.UNREAD" type="button"
                         class="quick-read" :aria-label="t('markAsRead')" :title="t('markAsRead')"
@@ -506,7 +512,7 @@ function rowKey(item) {
 
 const itemHeight = computed(() => {
     if (props.type === 'all-email') {
-      return isMobile.value ? 140 : 94;
+      return isMobile.value ? 108 : 68;
     } else  {
       return isMobile.value ? 88 : 66;
     }
@@ -1058,10 +1064,11 @@ function scheduleNextPagePrefetch(request) {
 // 表内文案与 isDelContent 都是取值时固化的，不会随 t() 重新求值，
 // 所以切换语言必须显式重建（见下方 watch(locale)）
 function buildStatusIconMap() {
+  const successColor = props.type === 'all-email' ? 'var(--el-color-primary)' : '#51C76B'
   return {
-    0: { icon: 'ic:round-mark-email-read', color: '#51C76B', content: t('received') },
-    1: { icon: 'bi:send-arrow-up-fill',  color: '#51C76B', content: t('sent') },
-    2: { icon: 'bi:send-check-fill',     color: '#51C76B', content: t('delivered') },
+    0: { icon: 'ic:round-mark-email-read', color: successColor, content: t('received') },
+    1: { icon: 'bi:send-arrow-up-fill',  color: successColor, content: t('sent') },
+    2: { icon: 'bi:send-check-fill',     color: successColor, content: t('delivered') },
     3: { icon: 'bi:send-x-fill',         color: '#F56C6C', content: t('bounced') },
     8: { icon: 'bi:send-x-fill',         color: '#F56C6C', content: t('bounced') },
     4: { icon: 'bi:send-exclamation-fill', color: '#FBBD08', content: t('complained') },
@@ -1097,6 +1104,7 @@ function handleList(list) {
     }
     email.senderLabel = label
     email.senderTitle = title
+    if (props.showUserInfo) email.mailboxAddress = email.type === 0 ? email.toEmail : email.sendEmail
     email.senderInitial = Array.from(String(label).trim())[0]?.toUpperCase() || '?'
     email.senderTone = (email.senderInitial.codePointAt(0) + label.length) % 5
     email.formatText = htmlToText(email)
@@ -1244,7 +1252,6 @@ function loadData() {
   height: 66px;
   border-bottom: 1px solid var(--el-border-color-lighter);
   transition: background-color var(--transition-fast);
-  &.all-email { height: 94px; }
   @media (pointer: coarse) { user-select: none; }
   &:focus-visible { outline-offset: -2px; }
   &:hover, &:focus-within { background: var(--email-hover-background); }
@@ -1335,14 +1342,6 @@ function loadData() {
     &:hover { background: var(--el-color-primary-light-8); }
   }
   .email-content { color: var(--email-scroll-content-color); font-size: 13px; }
-  .user-info {
-    display: flex;
-    gap: 4px 16px;
-    margin-top: 4px;
-    font-size: 12px;
-    color: var(--secondary-text-color);
-    .user, .account { max-width: 50%; }
-  }
   .email-right, .phone-time {
     position: relative;
     font-variant-numeric: tabular-nums;
@@ -1383,7 +1382,6 @@ function loadData() {
 .compact :deep(.email-row) {
   height: 88px;
   padding: 0 12px 0 3px;
-  &.all-email { height: 140px; }
   .title { grid-template-columns: minmax(0, 1fr); gap: 3px; }
   .pc-star {
     position: absolute;
@@ -1395,7 +1393,6 @@ function loadData() {
   }
   .pc-star + .title .mail-summary { padding-right: 34px; }
   .phone-time { display: block; margin-left: auto; }
-  .user-info { flex-direction: column; .user, .account { max-width: 100%; } }
   .email-right, .email-right-skeleton { display: none; }
   .email-text { gap: 1px; }
   .name { font-size: 13px; }
@@ -1501,6 +1498,103 @@ function loadData() {
 
   .more-icon {
     margin-left: 4px;
+  }
+}
+
+// Keep column positions independent of the length of the date and the scrollbar.
+.admin-mail {
+  --mail-columns: clamp(190px, 21cqw, 300px) minmax(0, 1fr) clamp(185px, 20cqw, 280px);
+  --mail-gap: clamp(16px, 2cqw, 32px);
+  --mail-date: 112px;
+
+  .header-actions.has-filters {
+    grid-template-columns: 38px min(50cqw, 595px) minmax(0, 1fr) auto;
+    grid-template-areas: 'filters filters actions meta' 'select columns columns columns';
+    gap: 10px 0;
+    padding: 10px 18px 0 6px;
+    > .el-checkbox { justify-content: center; margin: 0; }
+  }
+  .header-left, .header-filters { margin-left: 12px; }
+  .mail-columns {
+    grid-area: columns;
+    display: grid;
+    grid-template-columns: var(--mail-columns) var(--mail-date);
+    gap: var(--mail-gap);
+    align-items: center;
+    height: 38px;
+    color: var(--regular-text-color);
+    font-size: 13px;
+    font-weight: 500;
+    > span:first-child { padding-left: 30px; }
+  }
+
+  &:not(.compact) {
+    .header-actions, .virtual { scrollbar-gutter: stable; }
+    .header-actions { overflow: hidden; }
+    .header-actions::before {
+      content: '';
+      grid-area: 2 / 1 / 3 / -1;
+      align-self: stretch;
+      margin: 0 -18px 0 -6px;
+      background: var(--extra-light-fill);
+      border-top: 1px solid var(--el-border-color-lighter);
+    }
+    :deep(.title) { grid-template-columns: var(--mail-columns); gap: var(--mail-gap); }
+    :deep(.email-right), :deep(.email-right-skeleton) {
+      flex: 0 0 var(--mail-date);
+      margin-left: var(--mail-gap);
+      text-align: right;
+      font-size: 13px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+  }
+
+  :deep(.email-row) {
+    height: 68px;
+    .name { display: grid; gap: 2px; font-weight: 500; }
+    .name > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .sender-address { font-size: 12px; color: var(--secondary-text-color); font-weight: 400; }
+    .user-info { min-width: 0; display: grid; gap: 3px; font-size: 13px; color: var(--regular-text-color); }
+    .user, .account {
+      svg { flex-shrink: 0; color: var(--secondary-text-color); }
+    }
+    .user { color: var(--secondary-text-color); font-size: 12px; }
+  }
+
+  &.compact {
+    .header-actions.has-filters {
+      grid-template-columns: 38px minmax(0, 1fr) auto auto;
+      grid-template-areas: 'select filters actions meta';
+      padding: 8px 12px 8px 3px;
+      column-gap: 6px;
+    }
+    .header-left, .header-filters { margin: 0; }
+    :deep(.email-row) {
+      height: 108px;
+      .email-sender { gap: 6px; }
+      .name { font-weight: 600; }
+      .user-info { display: flex; gap: 14px; font-size: 12px; }
+      .user, .account { gap: 4px; }
+    }
+    @container (max-width: 779px) {
+      .header-actions.has-filters {
+        grid-template-columns: 38px minmax(0, 1fr) auto;
+        grid-template-areas: 'filters filters filters' 'select actions meta';
+        gap: 4px;
+      }
+      .header-filters { margin-left: 9px; }
+    }
+    @container (max-width: 599px) {
+      .header-actions.has-filters {
+        grid-template-columns: 38px clamp(94px, 30cqw, 128px) auto minmax(0, 1fr);
+        grid-template-areas: 'filters filters filters filters' 'select status actions meta';
+        gap: 6px 2px;
+      }
+      .header-filters { display: contents; }
+      .header-right { justify-content: end; }
+      .header-right .email-count { max-width: none; white-space: normal; text-align: right; overflow-wrap: anywhere; }
+    }
   }
 }
 

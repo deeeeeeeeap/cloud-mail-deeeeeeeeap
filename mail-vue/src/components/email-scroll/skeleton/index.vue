@@ -32,7 +32,7 @@
             </el-skeleton>
           </span>
         </div>
-        <div>
+        <div class="mail-summary">
           <div class="email-text-skeleton">
             <el-skeleton animated>
               <template #template>
@@ -41,30 +41,16 @@
               </template>
             </el-skeleton>
           </div>
-          <div class="user-info" v-if="showUserInfo">
-            <div class="user">
-              <el-skeleton animated>
-                <template #template>
-                  <el-skeleton-item variant="text"
-                                    style="width: 180px;margin-right: 5px;height: 1rem;margin-bottom: 4px;"/>
-                </template>
-              </el-skeleton>
-            </div>
-            <div class="account">
-              <el-skeleton animated>
-                <template #template>
-                  <el-skeleton-item variant="text"
-                                    style="width: 180px;margin-right: 5px;height: 1rem;margin-bottom: 4px;"/>
-                </template>
-              </el-skeleton>
-            </div>
-            <div class="del-status" v-if="item.isDel">
-              <el-tag type="danger" size="small">{{ $t('deleted') }}</el-tag>
-            </div>
-          </div>
+        </div>
+        <div class="user-info" v-if="showUserInfo">
+          <el-skeleton animated>
+            <template #template>
+              <el-skeleton-item variant="text" style="width: min(80%, 180px); height: 14px;"/>
+            </template>
+          </el-skeleton>
         </div>
       </div>
-      <div class="email-right-skeleton" :style="showUserInfo ? 'align-self: start;':''">
+      <div class="email-right-skeleton">
         <el-skeleton animated>
           <template #template>
             <el-skeleton-item variant="text" style="width: 60px;margin-right: 15px;height: 1rem;"/>
